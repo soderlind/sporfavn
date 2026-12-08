@@ -40,12 +40,10 @@ IGNORED_RULES = (
     "save only when the user asks (auto=false)."
 )
 
-STOP_PROMPT = """\
-Sporfavn: Before you finish, briefly review what happened in this turn. Save lasting lessons with \
-save_note (auto=true) now, without asking: commands that worked, conventions, decisions and their \
-reasons, errors and fixes, and the user's preferences. Update existing notes instead of creating \
-duplicates, and write in your own words. If nothing is worth saving, just answer \
-"No new memories.\""""
+STOP_PROMPT = (
+    "Sporfavn: save lasting lessons from this turn with save_note (auto=true), updating existing notes. "
+    "If nothing is worth saving, end the turn silently, without any reply."
+)
 
 _OFF = ("off", "0", "false", "no")
 
