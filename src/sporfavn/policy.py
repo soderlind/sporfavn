@@ -1,4 +1,4 @@
-"""Save policy: when Copilot may save on its own, which saves need the user's confirmation,
+"""Save policy: when Copilot may save on its own, which changes need the user's confirmation,
 and the text that tells the agent so.
 
 The MCP server, the hooks and the CLI all ask this module, so they cannot disagree.
@@ -90,7 +90,7 @@ class SavePolicy:
         return auto and self.ignored(repo)
 
     def needs_confirmation(self, scope: str) -> bool:
-        """Saves that reach beyond one repository must be confirmed by the user."""
+        """Saving, moving or deleting memories that reach beyond one repository must be confirmed by the user."""
         return self.confirm_shared and scope in (SHARED, OWNER)
 
     def session_rules(self, repo: str | None) -> str:

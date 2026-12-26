@@ -21,9 +21,10 @@ from mcp.types import ListRootsResult, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from sporfavn import __version__
+from sporfavn.notes import Note
 from sporfavn.policy import ENV_CONFIRM_SHARED, SAVE_RULES, SILENT_SAVES, STOP_PROMPT, SavePolicy
 from sporfavn.repo import detect_repo
-from sporfavn.store import SHARED, NoteNotFound, Store
+from sporfavn.store import OWNER, SHARED, NoteNotFound, Store
 
 INSTRUCTIONS = f"""\
 Sporfavn is the user's local memory across repositories.
@@ -70,7 +71,22 @@ def user_errors(fn: F) -> F:
 
 
 class ConfirmShared(BaseModel):
-    confirm: bool = Field(description="Yes, save as a shared memory for all my repositories.")
+    confirm: bool = Field(description="Yes, save this memory with the reach described above.")
+
+
+class ConfirmDelete(BaseModel):
+    confirm: bool = Field(description="Yes, move this memory to the trash for all the repositories it applies to.")
+
+
+def _preview(content: str) -> str:
+    hidden = len(content) - PREVIEW_LENGTH
+    return content if hidden <= 0 else f"{content[:PREVIEW_LENGTH]}…\n\n({hidden} more characters not shown)"
+
+
+def _reach(note: Note) -> str:
+    if note.scope == SHARED:
+        return "all your repos"
+    return f"all repos under {note.repo}" if note.scope == OWNER else f"{note.repo} only"
 
 
 class WorkspaceRepo:
@@ -182,6 +198,14 @@ def build_server(
     def skip_auto(args: dict[str, Any]) -> bool:
         return policy.skips(args["repo"], bool(args["auto"]))
 
+    def require_elicitation(ctx: Context, instead: str) -> None:
+        caps = ctx.client_capabilities
+        if caps is None or caps.elicitation is None:
+            raise ToolError(
+                "Shared memories must be confirmed by the user, but the client does not support confirmation "
+                f"(elicitation). {instead}, or set {ENV_CONFIRM_SHARED}=off in the server configuration."
+            )
+
     async def confirm_shared_save(
         ctx: Context,
         roots: Roots,
@@ -201,30 +225,43 @@ def build_server(
             if skip_auto(args):
                 return ConfirmShared(confirm=True)
             draft = store.save(**args, dry_run=True)
+            existing = store.get(id, repo=args["repo"], track=False) if id else None
         except (ValueError, NoteNotFound) as exc:
             raise ToolError(str(exc)) from exc
-        if not policy.needs_confirmation(draft.scope):
+        # Moving a shared memory to one repository takes it away from the others, just like deleting it.
+        if not any(policy.needs_confirmation(note.scope) for note in (draft, existing) if note):
             return ConfirmShared(confirm=True)
 
-        caps = ctx.client_capabilities
-        if caps is None or caps.elicitation is None:
-            instead = "Leave it unchanged and save a new memory" if id else "Save"
-            raise ToolError(
-                "Shared memories must be confirmed by the user, but the client does not support confirmation "
-                f"(elicitation). {instead} in the repository's scope, or set {ENV_CONFIRM_SHARED}=off in the "
-                "server configuration."
-            )
-        hidden = len(draft.content) - PREVIEW_LENGTH
-        preview = draft.content[:PREVIEW_LENGTH]
-        if hidden > 0:
-            preview += f"…\n\n({hidden} more characters not shown)"
-        reach = "all your repos" if draft.scope == SHARED else f"all repos under {draft.repo}"
-        action = "Update" if id else "Save"
+        instead = "Leave it unchanged and save a new memory" if existing else "Save"
+        require_elicitation(ctx, f"{instead} in the repository's scope")
+        action = "Update" if existing else "Save"
         title_line = " ".join(draft.title.split())
+        moved = ""
+        if existing and existing.scope != draft.scope:
+            moved = f" Until now it applied to {_reach(existing)}."
         return Elicit(
-            f"{action} memory \"{title_line}\" from {args['repo'] or 'unknown repo'} for {reach}? "
-            f"It will be visible to Copilot there.\n\n{preview}",
+            f"{action} memory \"{title_line}\" from {args['repo'] or 'unknown repo'} for {_reach(draft)}? "
+            f"It will be visible to Copilot there.{moved}\n\n{_preview(draft.content)}",
             ConfirmShared,
+        )
+
+    async def confirm_shared_delete(
+        ctx: Context, roots: Roots, id: str, repo: str | None
+    ) -> ConfirmDelete | Elicit[ConfirmDelete]:
+        """Ask the user before a memory that other repositories rely on is deleted."""
+        use_roots(roots)
+        try:
+            note = store.get(id, repo=resolve_all(repo), track=False)
+        except (ValueError, NoteNotFound) as exc:
+            raise ToolError(str(exc)) from exc
+        if not policy.needs_confirmation(note.scope):
+            return ConfirmDelete(confirm=True)
+        require_elicitation(ctx, f"Leave it unchanged, let the user delete {store.path_for(note.id)}")
+        title_line = " ".join(note.title.split())
+        return Elicit(
+            f"Delete memory \"{title_line}\"? It applies to {_reach(note)}. "
+            f"It is moved to the trash and can be restored.\n\n{_preview(note.content)}",
+            ConfirmDelete,
         )
 
     @mcp.tool(
@@ -269,7 +306,7 @@ def build_server(
         update one of them rather than creating duplicates.
         """
         if not isinstance(confirmation, AcceptedElicitation) or not confirmation.data.confirm:
-            raise ToolError("The user did not confirm the save. The shared memory was not saved.")
+            raise ToolError("The user did not confirm the save. Nothing was saved.")
         use_roots(roots)
         args = save_args(title, content, repo, scope, source, id, auto, tags)
         if skip_auto(args):
@@ -362,10 +399,16 @@ def build_server(
     @user_errors
     def delete_note(
         id: Annotated[str, Field(description="ID of the note to delete.")],
+        confirmation: Annotated[ElicitationResult[ConfirmDelete], Resolve(confirm_shared_delete)],
         roots: Roots,
         repo: RepoArg = None,
     ) -> dict[str, Any]:
-        """Delete a memory that is wrong or outdated. It is moved to the trash and can be restored."""
+        """Delete a memory that is wrong or outdated. It is moved to the trash and can be restored.
+
+        The user must confirm the deletion of owner and shared memories.
+        """
+        if not isinstance(confirmation, AcceptedElicitation) or not confirmation.data.confirm:
+            raise ToolError("The user did not confirm the deletion. The memory was not deleted.")
         use_roots(roots)
         note = store.delete(id, repo=resolve_all(repo))
         return {"id": note.id, "status": "deleted", "title": note.title, "trash": str(store.trash_dir)}

@@ -188,7 +188,7 @@ async def test_tool_annotations(tmp_path: Path) -> None:
     async with Client(serve(tmp_path / "home")) as client:
         listed = {t.name: t for t in (await client.list_tools()).tools}
     tools = {name: t.annotations for name, t in listed.items()}
-    assert "confirmation" not in listed["save_note"].input_schema["properties"]
+    assert all("confirmation" not in t.input_schema["properties"] for t in listed.values())
     assert all("roots" not in t.input_schema["properties"] for t in listed.values())
     assert tools["search_notes"].read_only_hint is True
     assert tools["get_note"].read_only_hint is True
@@ -300,6 +300,33 @@ async def test_list_delete_tags_owner_and_prompts(tmp_path: Path) -> None:
 
         assert (await call(client, "delete_note", id=tagged["id"], repo=REPO_A))["status"] == "deleted"
         assert "not found" in await call_error(client, "get_note", id=tagged["id"], repo=REPO_A)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scope", ["shared", "owner"])
+async def test_removing_a_cross_repo_note_requires_confirmation(tmp_path: Path, scope: str) -> None:
+    home = tmp_path / "home"
+    note = Store(home).save(title="Rule", content="Always tabs.", scope=scope, repo=REPO_A)
+    local = Store(home).save(title="Local", content="Only here.", repo=REPO_B)
+    delete = dict(id=note.id, repo=REPO_B)
+    # Limiting it to one repo takes it away from the others, so it must not be a way around the question.
+    limit = dict(id=note.id, title="Rule", content="Always tabs.", scope="repo", repo=REPO_B)
+
+    prompts: list[str] = []
+    async with Client(serve(home), elicitation_callback=answering(False, prompts)) as client:
+        assert "not deleted" in await call_error(client, "delete_note", **delete)
+        assert "did not confirm" in await call_error(client, "save_note", **limit)
+        assert len(prompts) == 2 and "Always tabs." in prompts[0] and "Until now it applied to all" in prompts[1]
+
+    async with Client(serve(home)) as client:
+        assert "Leave it unchanged" in await call_error(client, "delete_note", **delete)
+        assert "Leave it unchanged" in await call_error(client, "save_note", **limit)
+        assert (await call(client, "get_note", **delete))["scope"] == scope
+        # Repo notes are still deleted without a question.
+        assert (await call(client, "delete_note", id=local.id, repo=REPO_B))["status"] == "deleted"
+
+    async with Client(serve(home), elicitation_callback=answering(True)) as client:
+        assert (await call(client, "delete_note", **delete))["status"] == "deleted"
 
 
 @pytest.mark.anyio

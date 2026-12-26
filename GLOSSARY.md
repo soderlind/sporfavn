@@ -27,7 +27,7 @@ Domain terms used in the code, docs and reviews. One term, one meaning.
 
 **Ignored repo**: a repository matched by a pattern in `<home>/ignore`. Copilot does not save auto notes there.
 
-**Save policy**: the rules for when Copilot may save on its own, which saves need the user's confirmation (owner and shared), and the text that tells the agent so. Implemented by `SavePolicy` in `src/sporfavn/policy.py`.
+**Save policy**: the rules for when Copilot may save on its own, which saves and deletions need the user's confirmation (owner and shared), and the text that tells the agent so. Implemented by `SavePolicy` in `src/sporfavn/policy.py`.
 
 **Ranker**: what orders search hits beyond full-text matching. Today only hybrid ranking with embeddings from a local Ollama.
 
