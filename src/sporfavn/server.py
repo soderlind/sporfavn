@@ -21,7 +21,7 @@ from mcp.types import ListRootsResult, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from sporfavn import __version__
-from sporfavn.policy import ENV_CONFIRM_SHARED, SAVE_RULES, STOP_PROMPT, SavePolicy
+from sporfavn.policy import ENV_CONFIRM_SHARED, SAVE_RULES, SILENT_SAVES, STOP_PROMPT, SavePolicy
 from sporfavn.repo import detect_repo
 from sporfavn.store import SHARED, NoteNotFound, Store
 
@@ -389,7 +389,7 @@ def build_server(
         return (
             "Save this in Sporfavn with save_note (auto=false, the repository's scope). Write it briefly in your "
             "own words, choose a descriptive title, and update an existing note by id if a similar one exists "
-            f"(search with search_notes first):\n\n{what}"
+            f"(search with search_notes first). {SILENT_SAVES}\n\n{what}"
         )
 
     @mcp.prompt(

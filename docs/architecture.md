@@ -9,7 +9,7 @@ Domain terms (note, scope, repo ID, alias, visible, save policy, ranker, …) ar
 ```mermaid
 flowchart TD
     cli[cli.py<br/>entry point, maintenance] --> server[server.py<br/>MCP tools and prompts]
-    cli --> hooks[hooks.py<br/>session-start, stop]
+    cli --> hooks[hooks.py<br/>session-start, prompt, stop]
     cli --> store
     server --> store[store.py<br/>files + index]
     server --> policy[policy.py<br/>save policy]
@@ -28,7 +28,7 @@ flowchart TD
 |---|---|---|
 | `cli.py` | Argument parsing, `--doctor`, `--review`, `--stale`, `--confirm`, `--reindex`, `--git-init`, `--sync`. Help in a terminal, MCP server otherwise. | `main(argv)` |
 | `server.py` | MCP tools (`save_note`, `search_notes`, `get_note`, `list_notes`, `delete_note`), prompts, elicitation for cross-repo saves, the workspace repo from `SPORFAVN_WORKSPACE` or client roots. | `build_server(store, workspace_repo, policy) -> MCPServer`, `WorkspaceRepo` |
-| `hooks.py` | Copilot hooks: context at session start (titles only) and a save reminder when a turn ends. Never imports `mcp`, and never fails. | `run(name, stdin, stdout, store)` |
+| `hooks.py` | Copilot hooks: session context (titles only), a model-only reminder and an optional stop hook. Never imports `mcp`; returns `{}` on error. | `run(name, stdin, stdout, store)` |
 | `policy.py` | When Copilot may save on its own (`<home>/ignore`), which scopes need confirmation, and the rule text given to agents. | `SavePolicy(store, confirm_shared)` |
 | `store.py` | Notes on disk, the derived index, visibility, search, trash, usage counts. | `Store(home)`: `save`, `get`, `search`, `similar`, `recent`, `delete`, `confirm`, `sync`, `rebuild`, … |
 | `repo.py` | Normalizing repo IDs, detecting them with git, aliases, picking the repo for a tool call. | `RepoIds(home, git)`: `canonical`, `detect`, `for_tool`, `for_save`; `normalize_repo` |
@@ -65,7 +65,10 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`.
 5. `Store.save` writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
 
-**Hooks**: `session-start` adds the save rules and the titles of visible notes to the context. `stop` reads the transcript and blocks once with a reminder when the last turn did work (or stated a preference) without saving.
+**Hooks**:
+1. `session-start` returns the repo ID, silent save rules and visible note titles as `additionalContext`.
+2. `prompt` handles `userPromptTransformed`. It requires a Git worktree and a nonempty `transformedPrompt`. `SavePolicy` checks aliases and ignore patterns without opening SQLite. For eligible repos the hook returns `modifiedTransformedPrompt`: the original model input plus a one-line reminder. It neither reads the transcript nor queues a message.
+3. `stop` is an opt-in alternative. It reads the transcript and blocks once when the last turn did work (or stated a preference) without saving. Its reason can appear as a user message. The reminder and `/summarize-and-remember` both instruct the agent to end without a reply.
 
 ## Invariants
 
@@ -93,7 +96,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 
 ## Testing
 
-`uv run pytest -q` runs everything in a few seconds. The MCP tests run in-process (`Client(build_server(...))`) with elicitation and roots callbacks; `test_stdio_smoke` starts the real binary once. Hook tests call `hooks.run` directly; one test runs the binary.
+`uv run pytest -q` runs everything in a few seconds. The MCP tests run in-process (`Client(build_server(...))`) with elicitation and roots callbacks; `test_stdio_smoke` starts the real binary once. Hook tests exercise `hooks.run` and the installed CLI.
 
 ## Known gaps
 

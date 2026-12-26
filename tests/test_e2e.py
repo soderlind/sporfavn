@@ -12,7 +12,7 @@ import pytest
 from mcp import Client, StdioServerParameters, types
 from mcp.server.mcpserver import MCPServer
 
-from sporfavn.policy import SavePolicy
+from sporfavn.policy import SILENT_SAVES, SavePolicy
 from sporfavn.server import WorkspaceRepo, build_server
 from sporfavn.store import Store
 
@@ -272,6 +272,11 @@ async def test_list_delete_tags_owner_and_prompts(tmp_path: Path) -> None:
         assert listed_prompts == {"remember", "what-do-you-know-about-this-repo", "summarize-and-remember"}
         remember = await client.get_prompt("remember", {"what": "Use pnpm"})
         assert "Use pnpm" in remember.messages[0].content.text
+        assert SILENT_SAVES in remember.messages[0].content.text
+        summary = await client.get_prompt("summarize-and-remember")
+        text = summary.messages[0].content.text
+        assert "this conversation" in text and "auto=true" in text
+        assert SILENT_SAVES in text and "without a reply" in text
 
         tagged = await call(client, "save_note", title="CI", content="GitHub Actions.", repo=REPO_A, tags=["CI"])
         assert tagged["tags"] == ["ci"]
