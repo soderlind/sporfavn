@@ -1,4 +1,4 @@
-"""Copilot hooks: session context, model-only reminders and the optional stop hook."""
+"""Copilot and Claude Code hooks: session context, reminders and stop behavior."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from sporfavn.store import Store
 
 SPORFAVN = str(Path(sys.executable).with_name("sporfavn"))
 REPO = "github.com/example/app"
+COPILOT_TIMESTAMP = "2026-12-26T10:00:00Z"
 
 
 def hook(name: str, event: object, home: Path) -> dict:
@@ -65,6 +66,18 @@ def test_session_start_lists_visible_titles(tmp_path: Path) -> None:
     assert "uv run pytest" not in context  # titles only, never content
 
 
+def test_claude_and_copilot_session_start_share_context(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    Store(home).save(title="Test command", content="uv run pytest", scope="shared", repo=REPO)
+    event = {"hook_event_name": "SessionStart", "cwd": str(tmp_path), "session_id": "abc", "source": "resume"}
+    copilot = hook("session-start", {**event, "timestamp": COPILOT_TIMESTAMP}, home)
+    context = copilot["additionalContext"]
+    assert "Test command" in context and "uv run pytest" not in context
+    assert SILENT_SAVES in context
+    claude = hook("session-start", {**event, "transcript_path": "session.jsonl"}, home)
+    assert claude == {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
+
+
 def test_session_start_without_repo_and_notes(tmp_path: Path) -> None:
     output = hook("session-start", {"cwd": str(tmp_path / "missing")}, tmp_path / "home")
     assert "only shared memories" in output["additionalContext"]
@@ -95,6 +108,23 @@ def test_prompt_skips_non_git_and_invalid_events(tmp_path: Path) -> None:
         assert hook("prompt", {**event, "transformedPrompt": invalid}, home) == {}
 
 
+def test_claude_prompt_adds_only_the_reminder_in_git(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    event = {"hook_event_name": "UserPromptSubmit", "cwd": str(workspace), "session_id": "abc", "prompt": "Hello"}
+    claude = {**event, "transcript_path": "session.jsonl", "permission_mode": "default"}
+    assert hook_binary("prompt", json.dumps(claude), home)[0] == {}
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    assert hook_binary("prompt", json.dumps(claude), home)[0] == {
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": PROMPT_REMINDER}
+    }
+    assert not (home / "index.sqlite").exists()
+    assert hook("prompt", {**event, "timestamp": COPILOT_TIMESTAMP}, home) == {}
+    for invalid in (None, 42, "  "):
+        assert hook("prompt", {**claude, "prompt": invalid}, home) == {}
+
+
 def test_prompt_honors_ignore_after_repo_alias_resolution(tmp_path: Path) -> None:
     home = tmp_path / "home"
     workspace = tmp_path / "app"
@@ -105,6 +135,8 @@ def test_prompt_honors_ignore_after_repo_alias_resolution(tmp_path: Path) -> Non
     (home / "aliases.json").write_text(json.dumps({REPO: "github.com/private/app"}), encoding="utf-8")
     (home / "ignore").write_text("github.com/private/*\n", encoding="utf-8")
     assert hook_binary("prompt", json.dumps(event), home)[0] == {}
+    claude = {"hook_event_name": "UserPromptSubmit", "cwd": str(workspace), "prompt": "Hello"}
+    assert hook("prompt", claude, home) == {}
 
 
 def transcript(tmp_path: Path, *events: dict) -> str:
@@ -153,6 +185,21 @@ def test_stop_allows_after_forced_round_and_blocks_without_transcript(tmp_path: 
     path = transcript(tmp_path, user("Fix the test"), tool("bash"))
     assert stop_decision({"transcript_path": path, "stop_hook_active": True}) == {}
     assert stop_decision({"transcriptPath": str(tmp_path / "missing.jsonl")}) == BLOCK
+
+
+def test_claude_stop_never_requests_an_extra_turn(tmp_path: Path) -> None:
+    path = transcript(
+        tmp_path,
+        {"type": "user", "message": {"role": "user", "content": "Thanks!"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "OK"}]}},
+    )
+    event = {"hook_event_name": "Stop", "session_id": "abc", "stop_hook_active": False, "cwd": str(tmp_path)}
+    claude = {**event, "last_assistant_message": "OK"}
+    assert hook("stop", {**claude, "transcript_path": path}, tmp_path / "home") == {}
+    assert hook("stop", claude, tmp_path / "home") == {}
+    copilot = {**event, "timestamp": COPILOT_TIMESTAMP, "stop_reason": "end_turn"}
+    path = transcript(tmp_path, user("Fix"), tool("edit"))
+    assert hook("stop", {**copilot, "transcript_path": path}, tmp_path / "home") == BLOCK
 
 
 @pytest.mark.parametrize("name", ["stop", "prompt"])
