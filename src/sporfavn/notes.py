@@ -26,6 +26,7 @@ to all of the owner's repositories. Unquoted values are also accepted when editi
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -64,10 +65,16 @@ class Note:
     auto: bool = False
     tags: list[str] = field(default_factory=list)
     confirmed: str = ""
+    # Hash of the file the note was read from, to notice changes before writing. Never stored.
+    version: str = ""
 
 
 def new_id() -> str:
     return secrets.token_hex(6)
+
+
+def text_version(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def now_iso() -> str:
@@ -143,8 +150,10 @@ def render(note: Note) -> str:
 
 
 def parse(text: str, fallback_id: str | None = None) -> Note:
+    version = text_version(text)
     text = text.lstrip("\ufeff")
-    lines = text.splitlines()
+    # Not splitlines(): it also breaks on characters such as U+2028, which are legal inside titles and content.
+    lines = text.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].strip() != "---":
         raise NoteFormatError("Missing front matter (the first line must be ---)")
     try:
@@ -195,4 +204,5 @@ def parse(text: str, fallback_id: str | None = None) -> Note:
         auto=meta.get("auto", "").strip().lower() in ("true", "yes", "1"),
         tags=normalize_tags(meta.get("tags")),
         confirmed=meta.get("confirmed", ""),
+        version=version,
     )

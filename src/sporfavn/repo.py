@@ -20,6 +20,8 @@ Repos = str | Sequence[str] | None
 Git = Callable[..., "str | None"]
 
 _SCP_LIKE = re.compile(r"^[\w.-]+@([\w.-]+):(.+)$")
+# Repo IDs are written unquoted in the front matter, so a line break could inject fields such as `scope: shared`.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def normalize_repo(repo: str | None) -> str | None:
@@ -38,7 +40,7 @@ def normalize_repo(repo: str | None) -> str | None:
     if value.endswith(".git"):
         value = value[:-4]
     value = value.lower()
-    if not value or any(part in ("", ".", "..") for part in value.split("/")):
+    if not value or _CONTROL.search(value) or any(part in ("", ".", "..") for part in value.split("/")):
         raise ValueError(f"Invalid repo ID: {repo!r}")
     return value
 

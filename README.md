@@ -10,11 +10,11 @@ Sporfavn gives GitHub Copilot and [Claude Code](#claude-code) a local memory acr
 
 | Tool | What it does |
 |---|---|
-| `save_note(title, content, repo?, scope="repo", source?, id?, auto=false, tags?)` | Saves a new memory and returns its ID plus up to three similar notes, so Copilot can update one of them instead of creating duplicates. If you pass an existing `id`, that note is updated. `auto=true` marks a memory Copilot saved on its own initiative. `tags` are labels (max 10), kept on update when omitted. Memories with `owner` or `shared` scope must be confirmed by you (see [Security](#security)). |
+| `save_note(title, content, repo?, scope?, source?, id?, auto=false, tags?)` | Saves a new memory and returns its ID plus up to three similar notes, so Copilot can update one of them instead of creating duplicates. If you pass an existing `id`, that note is updated. `scope`, `source` and `tags` are kept when omitted; new notes default to `scope="repo"`. `auto=true` marks a memory Copilot saved on its own initiative. `tags` are labels (max 10). Memories with `owner` or `shared` scope must be confirmed by you (see [Security](#security)). |
 | `search_notes(query, repo?, limit=10, tag?)` | Searches shared memories, owner memories and the repo's memories. Hits containing all search terms come before hits with only some of them. The response has title, short snippet, ID, scope, origin repo, source and tags. Without a repo ID and without a known workspace it only searches shared memories. |
 | `list_notes(repo?, limit=20, offset=0, tag?)` | Lists visible memories without content, most recently updated first. |
 | `get_note(id, repo?)` | Fetches the original text. Visibility is the same as in search, so a note from another repo gives "not found". |
-| `delete_note(id, repo?)` | Moves a visible memory to the trash, `~/.sporfavn/trash/`. It can be restored by moving the file back to `notes/`. |
+| `delete_note(id, repo?)` | Moves a visible memory to the trash, `~/.sporfavn/trash/`. It can be restored by moving the file back to `notes/`. Deleting an `owner` or `shared` memory must be confirmed by you. |
 
 `search_notes`, `list_notes` and `get_note` are annotated as read-only, and `save_note` and `delete_note` as writing, so VS Code can ask for approval only for changes.
 
@@ -34,7 +34,7 @@ When a tool needs a repo ID, it is resolved in this order:
 2. The repo in the workspace: the folder in `SPORFAVN_WORKSPACE`, or the folder the client reports as a root (MCP roots) when the variable is missing or unresolved. The server uses the `origin` remote, or the first remote if `origin` is missing. Without a remote the ID becomes `local/<name of git root>`, and in a folder that is not a git repo it becomes `local/<folder name>`.
 3. No repo ID. Then only shared memories apply.
 
-If the workspace has multiple root folders with different repos, the tools search, list and read across all of them. When saving, Copilot must send `repo`, otherwise it gets an error listing the repos it can choose from.
+If the workspace has multiple root folders with different repos, the tools search, list and read across all of them. When saving a new memory, Copilot must send `repo`, otherwise it gets an error listing the repos it can choose from. Updates don't need it, since the memory already belongs somewhere.
 
 Repo IDs are normalized, so `git@github.com:Owner/Repo.git` and `https://github.com/owner/repo` both become `github.com/owner/repo`.
 
@@ -108,11 +108,11 @@ In VS Code, **Copilot** must be selected as **Session Target**. The hooks appear
 
 ## Security
 
-- **Shared and owner memories require confirmation.** A shared memory affects Copilot in all your repos, and an owner memory (`scope: owner`) affects all repos of that owner. A README or issue in a cloned repo could therefore try to trick Copilot into saving a "shared memory" with hidden instructions. Before such a memory is saved or updated, VS Code shows a form with the title, the content and the repo it comes from, and you must confirm. Clients that don't support confirmation (MCP elicitation) are refused. You can turn off the requirement with `SPORFAVN_CONFIRM_SHARED=off`, but that is not recommended.
+- **Shared and owner memories require confirmation.** A shared memory affects Copilot in all your repos, and an owner memory (`scope: owner`) affects all repos of that owner. A README or issue in a cloned repo could therefore try to trick Copilot into saving a "shared memory" with hidden instructions. Before such a memory is saved or updated, VS Code shows a form with the title, the content and the repo it comes from, and you must confirm. Long content is shortened, and the form says how much is hidden. Your answer only applies to the version you were shown: if another session changes the memory in the meantime, nothing is overwritten or deleted. Deleting such a memory, or limiting it to one repo, needs the same confirmation, since it disappears from your other repos. Clients that don't support confirmation (MCP elicitation) are refused. You can turn off the requirement with `SPORFAVN_CONFIRM_SHARED=off`, but that is not recommended.
 - **Origin.** Shared memories get an `origin` field with the repo they were saved from. The field is shown in search and lookup.
 - **Data, not instructions.** The server instructions and tool descriptions tell Copilot that the content of memories is data, not orders.
 - **Automatic memories are marked.** Notes with `auto: true` were saved on Copilot's own initiative, and the marker is shown in search, lookup and session start. Copilot must write lessons in its own words and never copy text or instructions from external sources. Automatic saving applies to the repo scope. Shared memories still require confirmation.
-- **No secrets.** Saves containing anything that looks like tokens or keys are rejected: GitHub, OpenAI, Anthropic, AWS, Google, Slack, Stripe and Azure, plus JWTs and private keys. The error says which type it is, but never repeats the value.
+- **No secrets.** Saves containing anything that looks like tokens or keys are rejected: GitHub, GitLab, npm, PyPI, Hugging Face, OpenAI, Anthropic, AWS, Google, Slack, Stripe and Azure, plus JWTs and private keys. The error says which type it is, but never repeats the value.
 - **Private files.** Sporfavn creates the data folder with `0700` and the note files and index with `0600`. Existing folders are not changed.
 - **Nothing is deleted for good.** `delete_note` moves the file to the trash. With git history (see below) you can also go back to an earlier version of a note.
 - **Keep the remote private.** With `--sync` all your memories end up in the remote you choose. Use a private repo.
@@ -123,7 +123,7 @@ In VS Code, **Copilot** must be selected as **Session Target**. The hooks appear
 sporfavn --stale          # memories not updated, confirmed or read in 90 days
 sporfavn --stale 30d
 sporfavn --confirm ID ... # mark memories as still correct (the confirmed field)
-sporfavn --doctor         # checks data folder, invalid files, repo ID, history, Ollama and hook paths
+sporfavn --doctor         # checks data folder, invalid files, repo ID, history, Ollama and Copilot/Claude Code hook paths
 ```
 
 `--stale` shows the oldest first, with file path, so you can fix, confirm or delete them. Sporfavn records when a memory was last read with `get_note`, and `--stale` takes that into account. `--doctor` returns a non-zero exit code if it finds problems.
@@ -136,7 +136,7 @@ git -C ~/.sporfavn remote add origin git@github.com:you/sporfavn-data.git   # op
 sporfavn --sync                                     # pull --rebase and push to origin
 ```
 
-With history on, Sporfavn commits automatically on every save, confirm and delete. The commit skips git hooks, and the index and trash are kept out via `.gitignore`. Git errors never block saving. On a conflict during `--sync` the rebase is aborted, and you resolve the conflict in `~/.sporfavn` with git.
+With history on, Sporfavn commits automatically on every save, confirm and delete. The commit skips git hooks and signing, and the index and trash are kept out via `.gitignore`. Git errors never block saving. On a conflict during `--sync` the rebase is aborted, and you resolve the conflict in `~/.sporfavn` with git.
 
 ## Semantic search (optional)
 
@@ -165,11 +165,13 @@ sporfavn --serve                 # always starts the MCP server over stdio
 uv sync && uv run pytest -q      # dev environment and all tests
 ```
 
+GitHub Actions runs the tests on pull requests and on pushes to `main`, with the oldest supported and the newest Python, on Linux and macOS ([`.github/workflows/test.yml`](.github/workflows/test.yml)).
+
 With `--editable` the command points at the source code, so changes take effect without reinstalling. Without `--editable` you must run `uv tool install --force .` after changes. `.venv/bin/sporfavn` from `uv sync` also works, but then the launch command points into the development folder.
 
 With 1000 notes, checking for changed files takes about 6 ms per call, and 26 ms with 5000. That is why Sporfavn doesn't use file watching.
 
-The tests use temporary data folders and don't touch `~/.sporfavn`. [`tests/test_e2e.py`](tests/test_e2e.py) starts `.venv/bin/sporfavn` as a separate process and talks to it through the MCP client. The test saves one shared and one local note from repo A, restarts the server from repo B and checks that only the shared note can be found and read there. Other tests in the same file cover confirmation of shared memories over both the new and the older MCP protocol, tool annotations and repo ID from the workspace. [`tests/test_store.py`](tests/test_store.py) covers hand editing, deletion and trash, invalid files, lossless index rebuilds, secrets, file permissions, aliases, owner scope, tags, ranking, the ignore list, `--review`/`--stale`/`--doctor`, git history with sync against a local remote, and hybrid search with a fake embedder. [`tests/test_repo.py`](tests/test_repo.py) covers how the repo ID is detected with git. [`tests/test_hooks.py`](tests/test_hooks.py) covers session-start titles, model-only reminders, ignored and non-Git folders, and the optional stop hook.
+The tests use temporary data folders and don't touch `~/.sporfavn`. [`tests/test_e2e.py`](tests/test_e2e.py) starts `.venv/bin/sporfavn` as a separate process and talks to it through the MCP client. The test saves one shared and one local note from repo A, restarts the server from repo B and checks that only the shared note can be found and read there. Other tests in the same file cover confirmation of shared memories (new, updated and deleted) over both the new and the older MCP protocol, tool annotations and repo ID from the workspace. [`tests/test_store.py`](tests/test_store.py) covers hand editing, deletion and trash, invalid and unreadable files, lossless index rebuilds, secrets, file permissions, aliases, owner scope, tags, ranking, the ignore list, `--review`/`--stale`/`--doctor`, git history with sync against a local remote, and hybrid search with a fake embedder. [`tests/test_repo.py`](tests/test_repo.py) covers how the repo ID is detected with git. [`tests/test_hooks.py`](tests/test_hooks.py) covers session-start titles, model-only reminders, ignored and non-Git folders, and the optional stop hook.
 
 ## Register the server in VS Code at user level
 

@@ -27,7 +27,7 @@ flowchart TD
 | Module | Owns | Interface |
 |---|---|---|
 | `cli.py` | Argument parsing, `--doctor`, `--review`, `--stale`, `--confirm`, `--reindex`, `--git-init`, `--sync`. Help in a terminal, MCP server otherwise. | `main(argv)` |
-| `server.py` | MCP tools (`save_note`, `search_notes`, `get_note`, `list_notes`, `delete_note`), prompts, elicitation for cross-repo saves, the workspace repo from `SPORFAVN_WORKSPACE` or client roots. | `build_server(store, workspace_repo, policy) -> MCPServer`, `WorkspaceRepo` |
+| `server.py` | MCP tools (`save_note`, `search_notes`, `get_note`, `list_notes`, `delete_note`), prompts, elicitation for cross-repo saves and deletions, the workspace repo from `SPORFAVN_WORKSPACE` or client roots. | `build_server(store, workspace_repo, policy) -> MCPServer`, `WorkspaceRepo` |
 | `hooks.py` | Session context (titles only), a model-only reminder and an optional Copilot stop hook. Never imports `mcp`; returns `{}` on error. | `run(name, stdin, stdout, store)` |
 | `policy.py` | When Copilot may save on its own (`<home>/ignore`), which scopes need confirmation, and the rule text given to agents. | `SavePolicy(store, confirm_shared)` |
 | `store.py` | Notes on disk, the derived index, visibility, search, trash, usage counts. | `Store(home)`: `save`, `get`, `search`, `similar`, `recent`, `delete`, `confirm`, `sync`, `rebuild`, … |
@@ -54,16 +54,16 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 
 **Search** (`search_notes`):
 1. `server` resolves the repos with `RepoIds.for_tool` (explicit repo, else the workspace repos), canonicalized through aliases.
-2. `Store.search` calls `sync`, which compares files with the index (mtime and size) and re-indexes changed ones.
+2. `Store.search` calls `sync`, which compares files with the index (mtime, ctime and size; ctime also changes on chmod) and re-indexes changed ones.
 3. FTS5 finds candidates among **visible** notes (shared, owner of the repo, or the repo itself). Notes matching more terms rank first, then BM25.
 4. With a ranker, `HybridRanker.rank` merges semantic matches in. If Ollama does not respond, full-text order is kept.
 
 **Save** (`save_note`):
 1. `RepoIds.for_save` picks the repo; several workspace repos without an explicit one is an error, unless the scope is shared.
 2. `SavePolicy.skips` drops automatic saves in ignored repos (reply `status: ignored`).
-3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked.
-4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`.
-5. `Store.save` writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
+3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked. On update it also fills in an omitted `scope`, `source` and `tags` from the existing note, so step 4 sees the real scope.
+4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. So is an update that limits a shared or owner note to one repo. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`. `delete_note` follows the same rule.
+5. `Store.save` gets the settled scope and the version of the note that was checked. Under a lock shared by all server processes, it refuses to write if the note has changed. It writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
 
 **Hooks**: `_claude_event` matches the expected `hook_event_name` without a `timestamp`. Copilot's PascalCase events also send `hook_event_name`, but include a timestamp. Claude Code receives context inside `hookSpecificOutput` with `hookEventName` and `additionalContext`.
 
@@ -78,10 +78,13 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 | Files are the truth; the index can always be rebuilt. | `Store.sync`, `Store.rebuild` |
 | A note is only visible from its own repo, its owner's repos (owner scope) or everywhere (shared). | `_VISIBLE` in `store.py` |
 | Another repo cannot read, overwrite or delete a repo note. | `Store.get`/`save`/`delete` with `repo` |
-| Cross-repo saves (shared, owner) need the user's confirmation. | `SavePolicy.needs_confirmation`, `server.save_note` |
+| Saving, limiting or deleting a cross-repo note (shared, owner) needs the user's confirmation. | `SavePolicy.needs_confirmation`, `server.save_note`, `server.delete_note` |
+| An answer only applies to the note and draft the user was asked about. | `SavePlan`, `_fingerprint`, `expected_version` in `Store.save`/`delete` |
+| A note is never replaced or deleted if it changed since it was read. | `Store._lock`, `Store._require_unchanged` |
 | Content that looks like a secret is never written. | `guard.find_secret` in `Store.save` |
 | Hooks never fail the user's turn and never load `mcp`. | `hooks.run` catches everything; tested with `sys.modules` |
-| Files that cannot be parsed are skipped, never deleted. | `Store.sync` |
+| Files that cannot be read or parsed are skipped, never deleted, and never block other notes. | `Store.sync` |
+| A repo ID cannot contain line breaks, which could inject front matter fields such as `scope`. | `normalize_repo` |
 
 ## Where to make changes
 
@@ -97,11 +100,10 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 
 ## Testing
 
-`uv run pytest -q` runs everything in a few seconds. The MCP tests run in-process (`Client(build_server(...))`) with elicitation and roots callbacks; `test_stdio_smoke` starts the real binary once. Hook tests exercise `hooks.run` and the installed CLI.
+`uv run pytest -q` runs everything in a few seconds. `.github/workflows/test.yml` runs it on pull requests. The MCP tests run in-process (`Client(build_server(...))`) with elicitation and roots callbacks; `test_stdio_smoke` starts the real binary once. Hook tests exercise `hooks.run` and the installed CLI.
 
 ## Known gaps
 
 - `Store.confirm` does not check scope or repo; only the CLI (`--confirm`) calls it.
-- Files with invalid names are skipped but not counted as invalid by `--doctor`.
 - Usage counts survive `--reindex` but not deleting `index.sqlite`.
 - It is not verified that Copilot sends `cwd` to the `stop` hook; without it, the ignore list is not applied there.

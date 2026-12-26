@@ -168,6 +168,16 @@ async def test_shared_save_requires_confirmation(tmp_path: Path, mode: str) -> N
         assert "secret" in await call_error(client, "save_note", **bad)
         assert len(prompts) == 1
 
+        # Updating without a scope keeps the note shared, so it needs confirmation too.
+        update = dict(id=saved["id"], title="Shared rule", content="x" * 600, repo=REPO_B)
+        assert (await call(client, "save_note", **update))["scope"] == "shared"
+        assert len(prompts) == 2 and prompts[1].startswith("Update") and "100 more characters" in prompts[1]
+
+    # The client cannot confirm: the shared note is left alone instead of being moved to repo B.
+    async with Client(serve(home), mode=mode) as client:
+        assert "Leave it unchanged" in await call_error(client, "save_note", **update)
+        assert (await call(client, "get_note", id=saved["id"]))["scope"] == "shared"
+
     async with Client(serve(home, confirm_shared=False), mode=mode) as client:
         await call(client, "save_note", **args)
     assert len(list(notes.glob("*.md"))) == 3
@@ -178,7 +188,7 @@ async def test_tool_annotations(tmp_path: Path) -> None:
     async with Client(serve(tmp_path / "home")) as client:
         listed = {t.name: t for t in (await client.list_tools()).tools}
     tools = {name: t.annotations for name, t in listed.items()}
-    assert "confirmation" not in listed["save_note"].input_schema["properties"]
+    assert all("confirmation" not in t.input_schema["properties"] for t in listed.values())
     assert all("roots" not in t.input_schema["properties"] for t in listed.values())
     assert tools["search_notes"].read_only_hint is True
     assert tools["get_note"].read_only_hint is True
@@ -251,7 +261,10 @@ async def test_workspace_repo_from_client_roots(tmp_path: Path, mode: str) -> No
 
     # Several root folders with different repos: search covers all, saving requires a repo.
     async with Client(
-        serve(home, "${workspaceFolder}"), mode=mode, list_roots_callback=roots_of(workspace, other)
+        serve(home, "${workspaceFolder}"),
+        mode=mode,
+        list_roots_callback=roots_of(workspace, other),
+        elicitation_callback=answering(True),
     ) as client:
         found = await call(client, "search_notes", query="test command")
         assert found["repo"] is None and found["repos"] == [REPO_A, REPO_B] and ids(found) == {saved["id"]}
@@ -259,6 +272,19 @@ async def test_workspace_repo_from_client_roots(tmp_path: Path, mode: str) -> No
         other_note = await call(client, "save_note", title="Lint", content="Run ruff.", repo=REPO_B)
         listed = await call(client, "list_notes")
         assert {n["id"] for n in listed["notes"]} == {saved["id"], other_note["id"]}
+
+        # Updates need no repo, since the note knows where it belongs. Moving a note still does.
+        for scope, repo in (("repo", REPO_B), ("owner", "github.com/example/*"), ("shared", None)):
+            note = Store(home).save(title="Rule", content="v1", scope=scope, repo=REPO_B)
+            updated = await call(client, "save_note", id=note.id, title="Rule", content="v2")
+            assert (updated["scope"], updated["repo"], updated["origin"]) == (scope, repo, note.origin)
+        (home / "notes" / "by-hand.md").write_text(
+            "---\ntitle: By hand\nscope: owner\nrepo: github.com/example/*\n---\n\nNo origin.\n", encoding="utf-8"
+        )
+        updated = await call(client, "save_note", id="by-hand", title="By hand", content="v2")
+        assert (updated["repo"], updated["origin"]) == ("github.com/example/*", REPO_A)
+        error = await call_error(client, "save_note", id=note.id, title="Rule", content="v3", scope="repo")
+        assert "multiple repos" in error
 
 
 @pytest.mark.anyio
@@ -290,6 +316,83 @@ async def test_list_delete_tags_owner_and_prompts(tmp_path: Path) -> None:
 
         assert (await call(client, "delete_note", id=tagged["id"], repo=REPO_A))["status"] == "deleted"
         assert "not found" in await call_error(client, "get_note", id=tagged["id"], repo=REPO_A)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scope", ["shared", "owner"])
+async def test_removing_a_cross_repo_note_requires_confirmation(tmp_path: Path, scope: str) -> None:
+    home = tmp_path / "home"
+    note = Store(home).save(title="Rule", content="Always tabs.", scope=scope, repo=REPO_A)
+    local = Store(home).save(title="Local", content="Only here.", repo=REPO_B)
+    delete = dict(id=note.id, repo=REPO_B)
+    # Limiting it to one repo takes it away from the others, so it must not be a way around the question.
+    limit = dict(id=note.id, title="Rule", content="Always tabs.", scope="repo", repo=REPO_B)
+
+    prompts: list[str] = []
+    async with Client(serve(home), elicitation_callback=answering(False, prompts)) as client:
+        assert "not deleted" in await call_error(client, "delete_note", **delete)
+        assert "did not confirm" in await call_error(client, "save_note", **limit)
+        assert len(prompts) == 2 and "Always tabs." in prompts[0] and "Until now it applied to all" in prompts[1]
+
+    async with Client(serve(home)) as client:
+        assert "Leave it unchanged" in await call_error(client, "delete_note", **delete)
+        assert "Leave it unchanged" in await call_error(client, "save_note", **limit)
+        assert (await call(client, "get_note", **delete))["scope"] == scope
+        # Repo notes are still deleted without a question.
+        assert (await call(client, "delete_note", id=local.id, repo=REPO_B))["status"] == "deleted"
+
+    async with Client(serve(home), elicitation_callback=answering(True)) as client:
+        assert (await call(client, "delete_note", **delete))["status"] == "deleted"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("tool", ["delete_note", "save_note"])
+async def test_answer_does_not_apply_to_a_note_changed_while_asking(tmp_path: Path, mode: str, tool: str) -> None:
+    home = tmp_path / "home"
+    store = Store(home)
+    # The change comes after the preview ends, so the visible text of the question stays the same.
+    note = store.save(title="Rule", content="x" * 600 + "old", scope="shared", repo=REPO_A)
+    asked: list[str] = []
+
+    async def callback(context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
+        asked.append(params.message)
+        if len(asked) == 1:
+            store.save(note_id=note.id, title="Rule", content="x" * 600 + "new", scope="shared", repo=REPO_A)
+        return types.ElicitResult(action="accept", content={"confirm": len(asked) == 1})
+
+    args = {} if tool == "delete_note" else dict(title="Rule", content="mine")
+    async with Client(serve(home), mode=mode, elicitation_callback=callback) as client:
+        error = await call_error(client, tool, id=note.id, repo=REPO_A, **args)
+    # The newer protocol asks again; the older one cannot, so the change is refused.
+    assert ("did not confirm" in error and len(asked) == 2) or ("was changed" in error and len(asked) == 1)
+    assert store.get(note.id, repo=REPO_A).content.endswith("new")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["delete_note", "save_note"])
+async def test_note_shared_after_the_check_still_needs_confirmation(tmp_path: Path, tool: str) -> None:
+    class RacingStore(Store):
+        """Another session makes the note shared after the check, right before the write."""
+
+        def share(self) -> None:
+            Store(self.home).save(note_id=note.id, title="Rule", content="Shared now.", scope="shared", repo=REPO_A)
+
+        def save(self, **kwargs: Any) -> Any:
+            if not kwargs.get("dry_run"):
+                self.share()
+            return super().save(**kwargs)
+
+        def delete(self, *args: Any, **kwargs: Any) -> Any:
+            self.share()
+            return super().delete(*args, **kwargs)
+
+    note = Store(tmp_path).save(title="Rule", content="Local.", repo=REPO_A)
+    store = RacingStore(tmp_path)
+    args = {} if tool == "delete_note" else dict(title="Rule", content="mine")
+    async with Client(build_server(store)) as client:
+        assert "was changed" in await call_error(client, tool, id=note.id, repo=REPO_A, **args)
+    assert store.get(note.id).content == "Shared now."
 
 
 @pytest.mark.anyio

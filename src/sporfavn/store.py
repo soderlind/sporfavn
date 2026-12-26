@@ -2,7 +2,7 @@
 
 The files in `<home>/notes/` are the source of truth. The index (`<home>/index.sqlite`)
 can be deleted at any time and rebuilt from the files. Before every search and
-lookup, the files are compared with the index (mtime and size), so hand-edited,
+lookup, the files are compared with the index (time of last change and size), so hand-edited,
 new and deleted files are picked up without a separate reindex.
 
 `<home>/aliases.json` maps old repo IDs to new ones, for example after a
@@ -21,7 +21,8 @@ import os
 import re
 import sqlite3
 import sys
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -40,13 +41,14 @@ from sporfavn.notes import (
     now_iso,
     parse,
     render,
+    text_version,
     validate_id,
 )
 from sporfavn.ranking import HybridRanker, VectorCache
 from sporfavn.repo import Aliases, RepoIds, Repos, owner_of
 
 ENV_HOME = "SPORFAVN_HOME"
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS files (
     id        TEXT PRIMARY KEY,
     mtime_ns  INTEGER NOT NULL,
+    ctime_ns  INTEGER,
     size      INTEGER NOT NULL,
     ok        INTEGER NOT NULL,
     scope     TEXT,
@@ -95,6 +98,7 @@ _VISIBLE = """(f.scope = 'shared'
 _TAGGED = "(:tag IS NULL OR instr(f.tags, ',' || :tag || ',') > 0)"
 _SUMMARY = "f.id, f.title, f.scope, f.repo, f.origin, f.auto, f.updated, f.tags, f.confirmed"
 _MAX_CANDIDATES = 200
+_CHANGED = "Note {} was changed in the meantime, so nothing was done. Read it with get_note and try again."
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -105,6 +109,11 @@ def _parse_time(value: str | None) -> datetime | None:
     if parsed is not None and parsed.tzinfo is None:
         parsed = parsed.astimezone()
     return parsed
+
+
+def _stamp(st: os.stat_result) -> tuple[int, int, int]:
+    """Changes whenever the file does. ctime also covers chmod, so a file that becomes unreadable is noticed."""
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size
 
 
 def _tags_column(tags: list[str]) -> str | None:
@@ -161,9 +170,15 @@ class SyncReport:
     removed: int
     invalid: list[str]
     total: int
+    # File names that never got as far as the index: not a valid note ID, or a dangling link.
+    skipped: list[str] = field(default_factory=list)
 
 
 class NoteNotFound(LookupError):
+    pass
+
+
+class NoteChanged(ValueError):
     pass
 
 
@@ -196,6 +211,25 @@ class Store:
         db.execute("PRAGMA busy_timeout=10000")
         return db
 
+    @contextmanager
+    def _lock(self) -> Iterator[None]:
+        """Hold the notes still between a check and a write, across threads and server processes.
+
+        An empty SQLite file is used because it works on every platform and is released if the process dies.
+        """
+        with closing(sqlite3.connect(f"{self.db_path}.lock", timeout=10, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            yield
+
+    def _require_unchanged(self, note: Note) -> None:
+        """Call with the lock held, right before replacing or moving the file `note` was read from."""
+        try:
+            text = self.path_for(note.id).read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise NoteNotFound(f"Note {note.id} not found in this scope") from exc
+        if text_version(text) != note.version:
+            raise NoteChanged(_CHANGED.format(note.id))
+
     def _reset(self, db: sqlite3.Connection) -> None:
         db.executescript(
             "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS notes_fts;"
@@ -214,13 +248,22 @@ class Store:
 
     def sync(self) -> SyncReport:
         on_disk: dict[str, os.stat_result] = {}
+        skipped: list[str] = []
         for path in self.notes_dir.glob("*.md"):
             try:
                 note_id = validate_id(path.stem)
             except ValueError:
                 print(f"sporfavn: skipping file with invalid name: {path.name}", file=sys.stderr)
+                skipped.append(path.name)
                 continue
-            on_disk[note_id] = path.stat()
+            try:
+                on_disk[note_id] = path.stat()
+            except OSError as exc:
+                # Just deleted by another process. A dangling link, on the other hand, is still there.
+                if isinstance(exc, FileNotFoundError) and not os.path.lexists(path):
+                    continue
+                print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
+                skipped.append(path.name)
 
         aliases = self.repos.aliases()
         indexed = removed = 0
@@ -235,16 +278,16 @@ class Store:
                     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('aliases', ?)", (aliases.raw,))
 
                 known = {
-                    row["id"]: (row["mtime_ns"], row["size"], row["ok"])
-                    for row in db.execute("SELECT id, mtime_ns, size, ok FROM files")
+                    row["id"]: ((row["mtime_ns"], row["ctime_ns"], row["size"]), row["ok"])
+                    for row in db.execute("SELECT id, mtime_ns, ctime_ns, size, ok FROM files")
                 }
                 for note_id in known.keys() - on_disk.keys():
                     self._unindex(db, note_id)
                     removed += 1
                 for note_id, st in on_disk.items():
                     prev = known.get(note_id)
-                    if prev and prev[0] == st.st_mtime_ns and prev[1] == st.st_size:
-                        if not prev[2]:
+                    if prev and prev[0] == _stamp(st):
+                        if not prev[1]:
                             invalid.append(note_id)
                         continue
                     if self._index_file(db, note_id, st, aliases):
@@ -255,7 +298,7 @@ class Store:
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
-        return SyncReport(indexed=indexed, removed=removed, invalid=sorted(invalid), total=len(on_disk))
+        return SyncReport(indexed=indexed, removed=removed, invalid=sorted(invalid), total=len(on_disk), skipped=sorted(skipped))
 
     def rebuild(self) -> SyncReport:
         """Throw away the whole index and rebuild it from the files."""
@@ -274,21 +317,24 @@ class Store:
         path = self.notes_dir / f"{note_id}.md"
         try:
             note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
+        except OSError as exc:
+            # Not recorded in the index, so it is tried again next time.
+            print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
+            return False
         except (NoteFormatError, ValueError, UnicodeDecodeError) as exc:
             print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
             db.execute(
-                "INSERT INTO files (id, mtime_ns, size, ok) VALUES (?, ?, ?, 0)",
-                (note_id, st.st_mtime_ns, st.st_size),
+                "INSERT INTO files (id, mtime_ns, ctime_ns, size, ok) VALUES (?, ?, ?, ?, 0)",
+                (note_id, *_stamp(st)),
             )
             return False
         repo = aliases.resolve(note.repo) if note.scope == REPO else note.repo
         db.execute(
-            "INSERT INTO files (id, mtime_ns, size, ok, scope, repo, origin, source, auto, tags, title, updated,"
-            " confirmed) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO files (id, mtime_ns, ctime_ns, size, ok, scope, repo, origin, source, auto, tags, title, updated,"
+            " confirmed) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 note_id,
-                st.st_mtime_ns,
-                st.st_size,
+                *_stamp(st),
                 note.scope,
                 repo,
                 note.origin,
@@ -314,36 +360,47 @@ class Store:
         title: str,
         content: str,
         repo: str | None = None,
-        scope: str = REPO,
+        scope: str | None = None,
         source: str | None = None,
         note_id: str | None = None,
         auto: bool = False,
         tags: list[str] | str | None = None,
         dry_run: bool = False,
+        expected_version: str | None = None,
     ) -> Note:
         """Save a note. With `dry_run`, everything is validated but nothing is written.
 
         `repo` is the repository the memory comes from. For `owner`, `github.com/owner/*` is derived from it.
-        On update, the tags are kept when `tags` is None.
+        On update, `scope`, `source` and `tags` are kept when they are None. New notes default to the `repo` scope.
+        An update raises NoteChanged if the note is no longer at `expected_version`, or changes while saving.
         """
         title = title.strip()
         if not title:
             raise ValueError("title cannot be empty")
         if not content.strip():
             raise ValueError("content cannot be empty")
+        repo = self.repos.canonical(repo)
+        existing = self.get(note_id, repo=repo, track=False) if note_id else None
+        if existing and expected_version and existing.version != expected_version:
+            raise NoteChanged(_CHANGED.format(existing.id))
+        if scope is None:
+            scope = existing.scope if existing else REPO
         scope = scope.strip().lower()
         if scope not in SCOPES:
             raise ValueError(f"scope must be one of {SCOPES}")
-        repo = self.repos.canonical(repo)
         if scope in (REPO, OWNER) and not repo:
             raise ValueError(
                 f"A {scope} note requires a repo ID (e.g. github.com/owner/repo). "
                 "Use scope='shared' for shared memories."
             )
         owner = owner_of(repo) if scope == OWNER else None
+        if owner and existing and existing.scope == OWNER:
+            owner = existing.repo  # e.g. gitlab.com/group/* must not shrink when updated from gitlab.com/group/sub/app
         if scope == OWNER and not owner:
             raise ValueError(f"The repository {repo} has no owner to share with. Use scope='repo' or 'shared'.")
         clean_tags = normalize_tags(tags) if tags is not None else None
+        if source is None and existing:
+            source = existing.source
         source = (source or "").strip() or None
         secret = find_secret(title, content, source, " ".join(clean_tags or []))
         if secret:
@@ -354,9 +411,7 @@ class Store:
 
         created = now_iso()
         confirmed = ""
-        updating = bool(note_id)
-        if note_id:
-            existing = self.get(note_id, repo=repo, track=False)
+        if existing:
             note_id, created, confirmed = existing.id, existing.created or created, existing.confirmed
             if clean_tags is None:
                 clean_tags = existing.tags
@@ -376,23 +431,33 @@ class Store:
             source=source,
             created=created,
             updated=now_iso(),
-            origin=repo if scope != REPO else None,
+            origin=(repo or (existing.origin if existing else None)) if scope != REPO else None,
             auto=auto,
             tags=clean_tags or [],
             confirmed=confirmed,
         )
         if not dry_run:
-            self._write(note)
+            with self._lock():
+                if existing:
+                    self._require_unchanged(existing)
+                self._write(note)
             self.sync()
-            history.commit(self.home, f"{'Update' if updating else 'Save'} {note.id}: {note.title}")
+            history.commit(self.home, f"{'Update' if existing else 'Save'} {note.id}: {note.title}")
         return note
 
-    def delete(self, note_id: str, repo: Repos = None) -> Note:
-        """Move a visible note to the trash (`<home>/trash/`) so it can be restored."""
+    def delete(self, note_id: str, repo: Repos = None, expected_version: str | None = None) -> Note:
+        """Move a visible note to the trash (`<home>/trash/`) so it can be restored.
+
+        Raises NoteChanged if the note is no longer at `expected_version`, or changes while deleting.
+        """
         note = self.get(note_id, repo=repo, track=False)
+        if expected_version and note.version != expected_version:
+            raise NoteChanged(_CHANGED.format(note.id))
         self.trash_dir.mkdir(mode=0o700, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-        os.replace(self.path_for(note.id), self.trash_dir / f"{note.id}-{stamp}.md")
+        with self._lock():
+            self._require_unchanged(note)
+            os.replace(self.path_for(note.id), self.trash_dir / f"{note.id}-{stamp}.md")
         self.sync()
         history.commit(self.home, f"Delete {note.id}: {note.title}")
         return note
@@ -401,13 +466,14 @@ class Store:
         """Record that the user has confirmed the memory is still correct. Does not change `updated`."""
         note_id = validate_id(note_id)
         path = self.path_for(note_id)
-        try:
-            note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
-        except FileNotFoundError as exc:
-            raise NoteNotFound(f"Note {note_id} not found") from exc
-        note.id = note_id
-        note.confirmed = now_iso()
-        self._write(note)
+        with self._lock():
+            try:
+                note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
+            except FileNotFoundError as exc:
+                raise NoteNotFound(f"Note {note_id} not found") from exc
+            note.id = note_id
+            note.confirmed = now_iso()
+            self._write(note)
         self.sync()
         history.commit(self.home, f"Confirm {note.id}: {note.title}")
         return note
@@ -588,4 +654,4 @@ class Store:
         return note
 
 
-__all__ = ["Store", "SearchHit", "NoteSummary", "SyncReport", "NoteNotFound", "SHARED", "REPO", "OWNER", "Repos", "default_home"]
+__all__ = ["Store", "SearchHit", "NoteSummary", "SyncReport", "NoteNotFound", "NoteChanged", "SHARED", "REPO", "OWNER", "Repos", "default_home"]
