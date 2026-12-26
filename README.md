@@ -1,5 +1,7 @@
 # Sporfavn
 
+> Sporfavn: Norwegian for 'trace' + 'embrace'
+
 Sporfavn gives GitHub Copilot and [Claude Code](#claude-code) a local memory across the repos on your machine. It is an MCP server that runs locally over stdio. It needs no cloud services or API keys. The idea is borrowed from the memory part of OpenClaw, but the code is written from scratch and does not depend on OpenClaw.
 
 - Each memory is stored as one readable Markdown file in `~/.sporfavn/notes/<id>.md`. You can override the folder with `SPORFAVN_HOME`.
