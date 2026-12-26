@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,7 @@ from sporfavn.cli import doctor, main, parse_period, review
 from sporfavn.policy import SavePolicy
 from sporfavn.ranking import HybridRanker
 from sporfavn.repo import normalize_repo
-from sporfavn.store import NoteNotFound, Store
+from sporfavn.store import NoteChanged, NoteNotFound, Store
 
 REPO = "github.com/owner/repo"
 
@@ -134,6 +134,35 @@ def test_update_keeps_scope_source_and_origin_when_omitted(store: Store) -> None
     assert (moved.scope, moved.repo, moved.source) == ("repo", REPO, None)
 
 
+def test_changed_note_is_not_overwritten_or_deleted(store: Store) -> None:
+    note = store.save(title="Rule", content="v1", repo=REPO)
+    seen = store.get(note.id, repo=REPO).version
+    store.save(note_id=note.id, title="Rule", content="v2", repo=REPO, expected_version=seen)
+    with pytest.raises(NoteChanged):
+        store.save(note_id=note.id, title="Rule", content="v3", repo=REPO, expected_version=seen)
+    with pytest.raises(NoteChanged):
+        store.delete(note.id, repo=REPO, expected_version=seen)
+    assert store.get(note.id, repo=REPO).content == "v2"
+
+
+def test_only_one_of_several_concurrent_updates_wins(store: Store) -> None:
+    note = store.save(title="Rule", content="start", repo=REPO)
+    seen = store.get(note.id, repo=REPO).version
+
+    def update(i: int) -> str | None:
+        try:
+            other = Store(store.home)  # like another server process
+            return other.save(
+                note_id=note.id, title="Rule", content=f"v{i}", repo=REPO, expected_version=seen
+            ).content
+        except NoteChanged:
+            return None
+
+    with ThreadPoolExecutor(8) as pool:
+        saved = [content for content in pool.map(update, range(8)) if content]
+    assert [store.get(note.id, repo=REPO).content] == saved
+
+
 def test_line_break_in_repo_cannot_inject_front_matter(store: Store) -> None:
     for line_break in ("\n", "\r", "\u2028"):
         with pytest.raises(ValueError, match="Invalid repo ID"):
@@ -155,15 +184,14 @@ def test_unreadable_files_do_not_block_other_notes(store: Store) -> None:
     (store.notes_dir / "dangling.md").symlink_to(store.home / "missing")
     (store.notes_dir / "Bad name.md").write_text("x", encoding="utf-8")
     path = store.path_for(locked.id)
-    os.utime(path, ns=(1, 1))
-    path.chmod(0)
+    path.chmod(0)  # already indexed, and neither mtime nor size changes
 
     assert hit_ids(store, "cheese") == {good.id}
     report = store.sync()
     assert report.invalid == sorted(["folder", locked.id])
     assert report.skipped == ["Bad name.md", "dangling.md"]
 
-    path.chmod(0o600)  # does not change mtime
+    path.chmod(0o600)
     assert hit_ids(store, "cheese") == {good.id, locked.id}
 
 

@@ -8,7 +8,7 @@ Memories must survive tool upgrades, be readable and editable by hand, and be ea
 
 ## Decision
 
-Each note is a Markdown file with front matter in `<home>/notes/<id>.md`. The SQLite index (`index.sqlite`, with FTS5) is derived. Before every search and lookup, the files are compared with the index by mtime and size, so hand edits take effect without a reindex. Files that cannot be parsed are skipped and never deleted.
+Each note is a Markdown file with front matter in `<home>/notes/<id>.md`. The SQLite index (`index.sqlite`, with FTS5) is derived. Before every search and lookup, the files are compared with the index by time of last change and size, so hand edits take effect without a reindex. Files that cannot be parsed are skipped and never deleted.
 
 ## Consequences
 

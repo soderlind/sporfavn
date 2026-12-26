@@ -20,7 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Deleting a shared or owner memory, or limiting it to one repo, must be confirmed by the user. Clients that cannot ask are refused, unless `SPORFAVN_CONFIRM_SHARED=off` ([#3]).
 - `save_note` keeps `scope` and `source` when they are omitted on update, as it already did for `tags` ([#3]).
-- The confirmation form says how much of a long memory is hidden ([#3]).
+- The confirmation form says how much of a long memory is hidden, and the answer only applies to the version shown ([#3]).
+- In a workspace with several repos, an existing memory can be updated without sending `repo` ([#3]).
 - The `stop` hook is now an optional fallback for Copilot, because it can add a visible message and an extra turn ([#1]).
 - Copilot is told never to announce or summarize memory saves ([#1]).
 - `--doctor` counts files with invalid names as problems ([#3]).
@@ -29,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Updating a shared memory without `scope` no longer moves it to the current repo ([#3]).
+- Two sessions changing the same memory at once no longer overwrite each other. The last one is refused and told to read the memory again ([#3]).
 - An unreadable file, a folder or a dangling link in `notes/` no longer breaks every search ([#3]).
 - Memories with Unicode line separators in the title can be read back after saving ([#3]).
 - A prompt containing half an emoji no longer crashes the prompt hook ([#3]).

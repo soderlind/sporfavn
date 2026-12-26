@@ -16,4 +16,5 @@ Amended 2026-12-26: the same rule applies to `delete_note` on shared and owner n
 
 - Repo notes never ask, so automatic saving stays quiet.
 - Clients without elicitation cannot save shared notes by default.
+- The answer is tied to the version of the note the user was asked about. If the note changes while the form is open, the user is asked again, or the change is refused with an older MCP protocol.
 - The `confirmation` value is never a tool argument; the model cannot confirm on the user's behalf.

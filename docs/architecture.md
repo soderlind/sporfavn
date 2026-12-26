@@ -54,7 +54,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 
 **Search** (`search_notes`):
 1. `server` resolves the repos with `RepoIds.for_tool` (explicit repo, else the workspace repos), canonicalized through aliases.
-2. `Store.search` calls `sync`, which compares files with the index (mtime and size) and re-indexes changed ones.
+2. `Store.search` calls `sync`, which compares files with the index (time of last change, including chmod, and size) and re-indexes changed ones.
 3. FTS5 finds candidates among **visible** notes (shared, owner of the repo, or the repo itself). Notes matching more terms rank first, then BM25.
 4. With a ranker, `HybridRanker.rank` merges semantic matches in. If Ollama does not respond, full-text order is kept.
 
@@ -63,7 +63,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 2. `SavePolicy.skips` drops automatic saves in ignored repos (reply `status: ignored`).
 3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked. On update it also fills in an omitted `scope`, `source` and `tags` from the existing note, so step 4 sees the real scope.
 4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. So is an update that limits a shared or owner note to one repo. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`. `delete_note` follows the same rule.
-5. `Store.save` writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
+5. `Store.save` gets the settled scope and the version of the note that was checked. Under a lock shared by all server processes, it refuses to write if the note has changed. It writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
 
 **Hooks**: `_claude_event` matches the expected `hook_event_name` without a `timestamp`. Copilot's PascalCase events also send `hook_event_name`, but include a timestamp. Claude Code receives context inside `hookSpecificOutput` with `hookEventName` and `additionalContext`.
 
@@ -79,6 +79,8 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 | A note is only visible from its own repo, its owner's repos (owner scope) or everywhere (shared). | `_VISIBLE` in `store.py` |
 | Another repo cannot read, overwrite or delete a repo note. | `Store.get`/`save`/`delete` with `repo` |
 | Saving, limiting or deleting a cross-repo note (shared, owner) needs the user's confirmation. | `SavePolicy.needs_confirmation`, `server.save_note`, `server.delete_note` |
+| An answer only applies to the note and draft the user was asked about. | `SavePlan`, `_fingerprint`, `expected_version` in `Store.save`/`delete` |
+| A note is never replaced or deleted if it changed since it was read. | `Store._lock`, `Store._require_unchanged` |
 | Content that looks like a secret is never written. | `guard.find_secret` in `Store.save` |
 | Hooks never fail the user's turn and never load `mcp`. | `hooks.run` catches everything; tested with `sys.modules` |
 | Files that cannot be read or parsed are skipped, never deleted, and never block other notes. | `Store.sync` |

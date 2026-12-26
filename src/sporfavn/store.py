@@ -2,7 +2,7 @@
 
 The files in `<home>/notes/` are the source of truth. The index (`<home>/index.sqlite`)
 can be deleted at any time and rebuilt from the files. Before every search and
-lookup, the files are compared with the index (mtime and size), so hand-edited,
+lookup, the files are compared with the index (time of last change and size), so hand-edited,
 new and deleted files are picked up without a separate reindex.
 
 `<home>/aliases.json` maps old repo IDs to new ones, for example after a
@@ -21,7 +21,8 @@ import os
 import re
 import sqlite3
 import sys
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ from sporfavn.notes import (
     now_iso,
     parse,
     render,
+    text_version,
     validate_id,
 )
 from sporfavn.ranking import HybridRanker, VectorCache
@@ -95,6 +97,7 @@ _VISIBLE = """(f.scope = 'shared'
 _TAGGED = "(:tag IS NULL OR instr(f.tags, ',' || :tag || ',') > 0)"
 _SUMMARY = "f.id, f.title, f.scope, f.repo, f.origin, f.auto, f.updated, f.tags, f.confirmed"
 _MAX_CANDIDATES = 200
+_CHANGED = "Note {} was changed in the meantime, so nothing was done. Read it with get_note and try again."
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -105,6 +108,11 @@ def _parse_time(value: str | None) -> datetime | None:
     if parsed is not None and parsed.tzinfo is None:
         parsed = parsed.astimezone()
     return parsed
+
+
+def _changed_ns(st: os.stat_result) -> int:
+    """When the file last changed. ctime also covers chmod, so a file that becomes unreadable is noticed."""
+    return max(st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _tags_column(tags: list[str]) -> str | None:
@@ -169,6 +177,10 @@ class NoteNotFound(LookupError):
     pass
 
 
+class NoteChanged(ValueError):
+    pass
+
+
 class Store:
     def __init__(self, home: Path | str | None = None) -> None:
         self.home = Path(home).expanduser().resolve() if home else default_home()
@@ -197,6 +209,25 @@ class Store:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA busy_timeout=10000")
         return db
+
+    @contextmanager
+    def _lock(self) -> Iterator[None]:
+        """Hold the notes still between a check and a write, across threads and server processes.
+
+        An empty SQLite file is used because it works on every platform and is released if the process dies.
+        """
+        with closing(sqlite3.connect(f"{self.db_path}.lock", timeout=10, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            yield
+
+    def _require_unchanged(self, note: Note) -> None:
+        """Call with the lock held, right before replacing or moving the file `note` was read from."""
+        try:
+            text = self.path_for(note.id).read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise NoteNotFound(f"Note {note.id} not found in this scope") from exc
+        if text_version(text) != note.version:
+            raise NoteChanged(_CHANGED.format(note.id))
 
     def _reset(self, db: sqlite3.Connection) -> None:
         db.executescript(
@@ -253,7 +284,7 @@ class Store:
                     removed += 1
                 for note_id, st in on_disk.items():
                     prev = known.get(note_id)
-                    if prev and prev[0] == st.st_mtime_ns and prev[1] == st.st_size:
+                    if prev and prev[0] == _changed_ns(st) and prev[1] == st.st_size:
                         if not prev[2]:
                             invalid.append(note_id)
                         continue
@@ -285,14 +316,14 @@ class Store:
         try:
             note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
         except OSError as exc:
-            # Not recorded in the index: fixing permissions does not change mtime, so try again next time.
+            # Not recorded in the index, so it is tried again next time.
             print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
             return False
         except (NoteFormatError, ValueError, UnicodeDecodeError) as exc:
             print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
             db.execute(
                 "INSERT INTO files (id, mtime_ns, size, ok) VALUES (?, ?, ?, 0)",
-                (note_id, st.st_mtime_ns, st.st_size),
+                (note_id, _changed_ns(st), st.st_size),
             )
             return False
         repo = aliases.resolve(note.repo) if note.scope == REPO else note.repo
@@ -301,7 +332,7 @@ class Store:
             " confirmed) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 note_id,
-                st.st_mtime_ns,
+                _changed_ns(st),
                 st.st_size,
                 note.scope,
                 repo,
@@ -334,11 +365,13 @@ class Store:
         auto: bool = False,
         tags: list[str] | str | None = None,
         dry_run: bool = False,
+        expected_version: str | None = None,
     ) -> Note:
         """Save a note. With `dry_run`, everything is validated but nothing is written.
 
         `repo` is the repository the memory comes from. For `owner`, `github.com/owner/*` is derived from it.
         On update, `scope`, `source` and `tags` are kept when they are None. New notes default to the `repo` scope.
+        An update raises NoteChanged if the note is no longer at `expected_version`, or changes while saving.
         """
         title = title.strip()
         if not title:
@@ -347,6 +380,8 @@ class Store:
             raise ValueError("content cannot be empty")
         repo = self.repos.canonical(repo)
         existing = self.get(note_id, repo=repo, track=False) if note_id else None
+        if existing and expected_version and existing.version != expected_version:
+            raise NoteChanged(_CHANGED.format(existing.id))
         if scope is None:
             scope = existing.scope if existing else REPO
         scope = scope.strip().lower()
@@ -399,17 +434,27 @@ class Store:
             confirmed=confirmed,
         )
         if not dry_run:
-            self._write(note)
+            with self._lock():
+                if existing:
+                    self._require_unchanged(existing)
+                self._write(note)
             self.sync()
             history.commit(self.home, f"{'Update' if existing else 'Save'} {note.id}: {note.title}")
         return note
 
-    def delete(self, note_id: str, repo: Repos = None) -> Note:
-        """Move a visible note to the trash (`<home>/trash/`) so it can be restored."""
+    def delete(self, note_id: str, repo: Repos = None, expected_version: str | None = None) -> Note:
+        """Move a visible note to the trash (`<home>/trash/`) so it can be restored.
+
+        Raises NoteChanged if the note is no longer at `expected_version`, or changes while deleting.
+        """
         note = self.get(note_id, repo=repo, track=False)
+        if expected_version and note.version != expected_version:
+            raise NoteChanged(_CHANGED.format(note.id))
         self.trash_dir.mkdir(mode=0o700, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-        os.replace(self.path_for(note.id), self.trash_dir / f"{note.id}-{stamp}.md")
+        with self._lock():
+            self._require_unchanged(note)
+            os.replace(self.path_for(note.id), self.trash_dir / f"{note.id}-{stamp}.md")
         self.sync()
         history.commit(self.home, f"Delete {note.id}: {note.title}")
         return note
@@ -418,13 +463,14 @@ class Store:
         """Record that the user has confirmed the memory is still correct. Does not change `updated`."""
         note_id = validate_id(note_id)
         path = self.path_for(note_id)
-        try:
-            note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
-        except FileNotFoundError as exc:
-            raise NoteNotFound(f"Note {note_id} not found") from exc
-        note.id = note_id
-        note.confirmed = now_iso()
-        self._write(note)
+        with self._lock():
+            try:
+                note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
+            except FileNotFoundError as exc:
+                raise NoteNotFound(f"Note {note_id} not found") from exc
+            note.id = note_id
+            note.confirmed = now_iso()
+            self._write(note)
         self.sync()
         history.commit(self.home, f"Confirm {note.id}: {note.title}")
         return note
@@ -605,4 +651,4 @@ class Store:
         return note
 
 
-__all__ = ["Store", "SearchHit", "NoteSummary", "SyncReport", "NoteNotFound", "SHARED", "REPO", "OWNER", "Repos", "default_home"]
+__all__ = ["Store", "SearchHit", "NoteSummary", "SyncReport", "NoteNotFound", "NoteChanged", "SHARED", "REPO", "OWNER", "Repos", "default_home"]
