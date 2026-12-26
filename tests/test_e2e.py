@@ -278,6 +278,11 @@ async def test_workspace_repo_from_client_roots(tmp_path: Path, mode: str) -> No
             note = Store(home).save(title="Rule", content="v1", scope=scope, repo=REPO_B)
             updated = await call(client, "save_note", id=note.id, title="Rule", content="v2")
             assert (updated["scope"], updated["repo"], updated["origin"]) == (scope, repo, note.origin)
+        (home / "notes" / "by-hand.md").write_text(
+            "---\ntitle: By hand\nscope: owner\nrepo: github.com/example/*\n---\n\nNo origin.\n", encoding="utf-8"
+        )
+        updated = await call(client, "save_note", id="by-hand", title="By hand", content="v2")
+        assert (updated["repo"], updated["origin"]) == ("github.com/example/*", REPO_A)
         error = await call_error(client, "save_note", id=note.id, title="Rule", content="v3", scope="repo")
         assert "multiple repos" in error
 

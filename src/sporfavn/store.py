@@ -48,7 +48,7 @@ from sporfavn.ranking import HybridRanker, VectorCache
 from sporfavn.repo import Aliases, RepoIds, Repos, owner_of
 
 ENV_HOME = "SPORFAVN_HOME"
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS files (
     id        TEXT PRIMARY KEY,
     mtime_ns  INTEGER NOT NULL,
+    ctime_ns  INTEGER,
     size      INTEGER NOT NULL,
     ok        INTEGER NOT NULL,
     scope     TEXT,
@@ -110,9 +111,9 @@ def _parse_time(value: str | None) -> datetime | None:
     return parsed
 
 
-def _changed_ns(st: os.stat_result) -> int:
-    """When the file last changed. ctime also covers chmod, so a file that becomes unreadable is noticed."""
-    return max(st.st_mtime_ns, st.st_ctime_ns)
+def _stamp(st: os.stat_result) -> tuple[int, int, int]:
+    """Changes whenever the file does. ctime also covers chmod, so a file that becomes unreadable is noticed."""
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size
 
 
 def _tags_column(tags: list[str]) -> str | None:
@@ -258,10 +259,11 @@ class Store:
             try:
                 on_disk[note_id] = path.stat()
             except OSError as exc:
-                # A plain missing file was just deleted by another process; a dangling link is still there.
-                if os.path.lexists(path):
-                    print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
-                    skipped.append(path.name)
+                # Just deleted by another process. A dangling link, on the other hand, is still there.
+                if isinstance(exc, FileNotFoundError) and not os.path.lexists(path):
+                    continue
+                print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
+                skipped.append(path.name)
 
         aliases = self.repos.aliases()
         indexed = removed = 0
@@ -276,16 +278,16 @@ class Store:
                     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('aliases', ?)", (aliases.raw,))
 
                 known = {
-                    row["id"]: (row["mtime_ns"], row["size"], row["ok"])
-                    for row in db.execute("SELECT id, mtime_ns, size, ok FROM files")
+                    row["id"]: ((row["mtime_ns"], row["ctime_ns"], row["size"]), row["ok"])
+                    for row in db.execute("SELECT id, mtime_ns, ctime_ns, size, ok FROM files")
                 }
                 for note_id in known.keys() - on_disk.keys():
                     self._unindex(db, note_id)
                     removed += 1
                 for note_id, st in on_disk.items():
                     prev = known.get(note_id)
-                    if prev and prev[0] == _changed_ns(st) and prev[1] == st.st_size:
-                        if not prev[2]:
+                    if prev and prev[0] == _stamp(st):
+                        if not prev[1]:
                             invalid.append(note_id)
                         continue
                     if self._index_file(db, note_id, st, aliases):
@@ -322,18 +324,17 @@ class Store:
         except (NoteFormatError, ValueError, UnicodeDecodeError) as exc:
             print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
             db.execute(
-                "INSERT INTO files (id, mtime_ns, size, ok) VALUES (?, ?, ?, 0)",
-                (note_id, _changed_ns(st), st.st_size),
+                "INSERT INTO files (id, mtime_ns, ctime_ns, size, ok) VALUES (?, ?, ?, ?, 0)",
+                (note_id, *_stamp(st)),
             )
             return False
         repo = aliases.resolve(note.repo) if note.scope == REPO else note.repo
         db.execute(
-            "INSERT INTO files (id, mtime_ns, size, ok, scope, repo, origin, source, auto, tags, title, updated,"
-            " confirmed) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO files (id, mtime_ns, ctime_ns, size, ok, scope, repo, origin, source, auto, tags, title, updated,"
+            " confirmed) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 note_id,
-                _changed_ns(st),
-                st.st_size,
+                *_stamp(st),
                 note.scope,
                 repo,
                 note.origin,
@@ -393,6 +394,8 @@ class Store:
                 "Use scope='shared' for shared memories."
             )
         owner = owner_of(repo) if scope == OWNER else None
+        if owner and existing and existing.scope == OWNER:
+            owner = existing.repo  # e.g. gitlab.com/group/* must not shrink when updated from gitlab.com/group/sub/app
         if scope == OWNER and not owner:
             raise ValueError(f"The repository {repo} has no owner to share with. Use scope='repo' or 'shared'.")
         clean_tags = normalize_tags(tags) if tags is not None else None

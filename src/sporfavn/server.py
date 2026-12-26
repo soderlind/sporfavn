@@ -26,7 +26,7 @@ from sporfavn import __version__
 from sporfavn.notes import Note, text_version
 from sporfavn.policy import ENV_CONFIRM_SHARED, SAVE_RULES, SILENT_SAVES, STOP_PROMPT, SavePolicy
 from sporfavn.repo import detect_repo
-from sporfavn.store import OWNER, SHARED, NoteNotFound, Store
+from sporfavn.store import OWNER, REPO, SHARED, NoteNotFound, Store
 
 INSTRUCTIONS = f"""\
 Sporfavn is the user's local memory across repositories.
@@ -184,8 +184,13 @@ def build_server(
             # The workspace is ambiguous, but an existing note already knows where it belongs.
             existing = store.get(id, repo=resolve_all(None), track=False)
             scope = scope or existing.scope
-            if scope == existing.scope and scope != SHARED:
-                return existing.origin if scope == OWNER else existing.repo
+            if scope == existing.scope == REPO:
+                return existing.repo
+            if scope == existing.scope == OWNER and existing.repo:
+                # Keep the origin if it can be used, but notes written by hand may lack it.
+                owner = existing.repo.removesuffix("*")
+                candidates = store.repos.canonical_all([existing.origin or "", *workspace])
+                return next(candidate for candidate in candidates if candidate.startswith(owner))
         return store.repos.for_save(repo, workspace, allow_none=scope == SHARED)
 
     async def workspace_roots(ctx: Context, repo: str | None = None) -> ListRootsResult | ListRoots | None:

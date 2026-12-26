@@ -104,6 +104,8 @@ def doctor(store: "Store", workspace: str | None, out: TextIO) -> int:
     print(f"sporfavn {__version__}", file=out)
     mode = store.home.stat().st_mode & 0o777
     line(mode & 0o077 == 0, f"data folder {store.home} (permissions {mode:o})")
+    if not os.access(store.notes_dir, os.R_OK | os.X_OK):
+        line(False, f"cannot read {store.notes_dir}")
     report = store.sync()
     unusable = [store.path_for(note_id) for note_id in report.invalid]
     unusable += [store.notes_dir / name for name in report.skipped]

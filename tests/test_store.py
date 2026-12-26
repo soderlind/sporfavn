@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -184,6 +185,9 @@ def test_unreadable_files_do_not_block_other_notes(store: Store) -> None:
     (store.notes_dir / "dangling.md").symlink_to(store.home / "missing")
     (store.notes_dir / "Bad name.md").write_text("x", encoding="utf-8")
     path = store.path_for(locked.id)
+    future = datetime.now().timestamp() + 1e6  # e.g. copied from a machine with a wrong clock
+    os.utime(path, (future, future))
+    assert hit_ids(store, "cheese") == {good.id, locked.id}
     path.chmod(0)  # already indexed, and neither mtime nor size changes
 
     assert hit_ids(store, "cheese") == {good.id}
@@ -193,6 +197,21 @@ def test_unreadable_files_do_not_block_other_notes(store: Store) -> None:
 
     path.chmod(0o600)
     assert hit_ids(store, "cheese") == {good.id, locked.id}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+@pytest.mark.parametrize("mode", [0o600, 0o000])  # names can be listed but files not opened, and nothing at all
+def test_doctor_reports_locked_notes_folder(store: Store, tmp_path: Path, mode: int) -> None:
+    note = store.save(title="Valid", content="About cheese.", scope="shared")
+    store.notes_dir.chmod(mode)
+    try:
+        report, out = store.sync(), io.StringIO()
+        assert doctor(store, str(tmp_path), out) > 0
+    finally:
+        store.notes_dir.chmod(0o700)
+    assert f"cannot read {store.notes_dir}" in out.getvalue()
+    assert report.skipped == ([f"{note.id}.md"] if mode else [])
+    assert hit_ids(store, "cheese") == {note.id}
 
 
 def test_title_with_special_characters_roundtrips(store: Store) -> None:
@@ -390,6 +409,9 @@ def test_owner_scope_is_visible_to_sibling_repos(store: Store) -> None:
     assert hit_ids(store, "workflow", repo="github.com/owner/other") == {note.id}
     assert hit_ids(store, "workflow", repo="github.com/ownerx/other") == set()
     assert hit_ids(store, "workflow", repo="gitlab.com/owner/repo") == set()
+    group = store.save(title="Group rule", content="v1", repo="gitlab.com/group/app", scope="owner")
+    updated = store.save(note_id=group.id, title="Group rule", content="v2", repo="gitlab.com/group/sub/app")
+    assert updated.repo == "gitlab.com/group/*"
     with pytest.raises(ValueError, match="no owner"):
         store.save(title="x", content="y", repo="local/folder", scope="owner")
 

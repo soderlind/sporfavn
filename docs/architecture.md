@@ -54,7 +54,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 
 **Search** (`search_notes`):
 1. `server` resolves the repos with `RepoIds.for_tool` (explicit repo, else the workspace repos), canonicalized through aliases.
-2. `Store.search` calls `sync`, which compares files with the index (time of last change, including chmod, and size) and re-indexes changed ones.
+2. `Store.search` calls `sync`, which compares files with the index (mtime, ctime and size; ctime also changes on chmod) and re-indexes changed ones.
 3. FTS5 finds candidates among **visible** notes (shared, owner of the repo, or the repo itself). Notes matching more terms rank first, then BM25.
 4. With a ranker, `HybridRanker.rank` merges semantic matches in. If Ollama does not respond, full-text order is kept.
 

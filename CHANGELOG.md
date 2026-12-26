@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Updating a shared memory without `scope` no longer moves it to the current repo ([#3]).
 - Two sessions changing the same memory at once no longer overwrite each other. The last one is refused and told to read the memory again ([#3]).
+- Updating an owner memory from a subgroup repo no longer limits it to that subgroup ([#3]).
 - An unreadable file, a folder or a dangling link in `notes/` no longer breaks every search ([#3]).
 - Memories with Unicode line separators in the title can be read back after saving ([#3]).
 - A prompt containing half an emoji no longer crashes the prompt hook ([#3]).
