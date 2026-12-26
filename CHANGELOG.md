@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-**Upgrading:** to get the quiet reminders in Copilot, replace the `agentStop` entry in `~/.copilot/hooks/sporfavn.json` with `userPromptTransformed` and change `--hook stop` to `--hook prompt` (see the [README](README.md#automatic-saving-and-recall)). Restart MCP servers that are already running.
+## [0.2.0] - 2026-12-26
+
+**Upgrading:** to get the quiet reminders in Copilot, replace the `agentStop` entry in `~/.copilot/hooks/sporfavn.json` with `userPromptTransformed` and change `--hook stop` to `--hook prompt` (see the [README](README.md#automatic-saving-and-recall)). Restart MCP servers that are already running. The search index is rebuilt automatically the first time.
 
 ### Added
 
@@ -61,7 +63,8 @@ First version. Not tagged or published as a release.
 - Optional git history and sync of the data folder with `--git-init` and `--sync`.
 - Optional semantic search with Ollama.
 
-[Unreleased]: https://github.com/soderlind/sporfavn/compare/a22ec1a...main
+[Unreleased]: https://github.com/soderlind/sporfavn/compare/0.2.0...main
+[0.2.0]: https://github.com/soderlind/sporfavn/compare/a22ec1a...0.2.0
 [0.1.0]: https://github.com/soderlind/sporfavn/tree/a22ec1a
 [#1]: https://github.com/soderlind/sporfavn/pull/1
 [#2]: https://github.com/soderlind/sporfavn/pull/2
