@@ -61,7 +61,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 **Save** (`save_note`):
 1. `RepoIds.for_save` picks the repo; several workspace repos without an explicit one is an error, unless the scope is shared.
 2. `SavePolicy.skips` drops automatic saves in ignored repos (reply `status: ignored`).
-3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked.
+3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked. On update it also fills in an omitted `scope`, `source` and `tags` from the existing note, so step 4 sees the real scope.
 4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`.
 5. `Store.save` writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
 
@@ -81,7 +81,8 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 | Cross-repo saves (shared, owner) need the user's confirmation. | `SavePolicy.needs_confirmation`, `server.save_note` |
 | Content that looks like a secret is never written. | `guard.find_secret` in `Store.save` |
 | Hooks never fail the user's turn and never load `mcp`. | `hooks.run` catches everything; tested with `sys.modules` |
-| Files that cannot be parsed are skipped, never deleted. | `Store.sync` |
+| Files that cannot be read or parsed are skipped, never deleted, and never block other notes. | `Store.sync` |
+| A repo ID cannot contain line breaks, which could inject front matter fields such as `scope`. | `normalize_repo` |
 
 ## Where to make changes
 
@@ -102,6 +103,5 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 ## Known gaps
 
 - `Store.confirm` does not check scope or repo; only the CLI (`--confirm`) calls it.
-- Files with invalid names are skipped but not counted as invalid by `--doctor`.
 - Usage counts survive `--reindex` but not deleting `index.sqlite`.
 - It is not verified that Copilot sends `cwd` to the `stop` hook; without it, the ignore list is not applied there.

@@ -144,7 +144,8 @@ def render(note: Note) -> str:
 
 def parse(text: str, fallback_id: str | None = None) -> Note:
     text = text.lstrip("\ufeff")
-    lines = text.splitlines()
+    # Not splitlines(): it also breaks on characters such as U+2028, which are legal inside titles and content.
+    lines = text.replace("\r\n", "\n").split("\n")
     if not lines or lines[0].strip() != "---":
         raise NoteFormatError("Missing front matter (the first line must be ---)")
     try:

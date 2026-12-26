@@ -183,5 +183,6 @@ def run(name: str, stdin: TextIO, stdout: TextIO, store: Store | None = None) ->
     except Exception as exc:  # noqa: BLE001 - a hook must never stop the user
         print(f"sporfavn: hook {name} failed: {exc}", file=sys.stderr)
         output = {}
-    stdout.write(json.dumps(output, ensure_ascii=False))
+    # ASCII-only JSON: a prompt with half an emoji (lone surrogate) cannot be written as UTF-8.
+    stdout.write(json.dumps(output))
     return 0

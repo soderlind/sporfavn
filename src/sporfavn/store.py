@@ -161,6 +161,8 @@ class SyncReport:
     removed: int
     invalid: list[str]
     total: int
+    # File names that never got as far as the index: not a valid note ID, or a dangling link.
+    skipped: list[str] = field(default_factory=list)
 
 
 class NoteNotFound(LookupError):
@@ -214,13 +216,21 @@ class Store:
 
     def sync(self) -> SyncReport:
         on_disk: dict[str, os.stat_result] = {}
+        skipped: list[str] = []
         for path in self.notes_dir.glob("*.md"):
             try:
                 note_id = validate_id(path.stem)
             except ValueError:
                 print(f"sporfavn: skipping file with invalid name: {path.name}", file=sys.stderr)
+                skipped.append(path.name)
                 continue
-            on_disk[note_id] = path.stat()
+            try:
+                on_disk[note_id] = path.stat()
+            except OSError as exc:
+                # A plain missing file was just deleted by another process; a dangling link is still there.
+                if os.path.lexists(path):
+                    print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
+                    skipped.append(path.name)
 
         aliases = self.repos.aliases()
         indexed = removed = 0
@@ -255,7 +265,7 @@ class Store:
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
-        return SyncReport(indexed=indexed, removed=removed, invalid=sorted(invalid), total=len(on_disk))
+        return SyncReport(indexed=indexed, removed=removed, invalid=sorted(invalid), total=len(on_disk), skipped=sorted(skipped))
 
     def rebuild(self) -> SyncReport:
         """Throw away the whole index and rebuild it from the files."""
@@ -274,6 +284,10 @@ class Store:
         path = self.notes_dir / f"{note_id}.md"
         try:
             note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
+        except OSError as exc:
+            # Not recorded in the index: fixing permissions does not change mtime, so try again next time.
+            print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
+            return False
         except (NoteFormatError, ValueError, UnicodeDecodeError) as exc:
             print(f"sporfavn: cannot read {path}: {exc}", file=sys.stderr)
             db.execute(
@@ -314,7 +328,7 @@ class Store:
         title: str,
         content: str,
         repo: str | None = None,
-        scope: str = REPO,
+        scope: str | None = None,
         source: str | None = None,
         note_id: str | None = None,
         auto: bool = False,
@@ -324,17 +338,20 @@ class Store:
         """Save a note. With `dry_run`, everything is validated but nothing is written.
 
         `repo` is the repository the memory comes from. For `owner`, `github.com/owner/*` is derived from it.
-        On update, the tags are kept when `tags` is None.
+        On update, `scope`, `source` and `tags` are kept when they are None. New notes default to the `repo` scope.
         """
         title = title.strip()
         if not title:
             raise ValueError("title cannot be empty")
         if not content.strip():
             raise ValueError("content cannot be empty")
+        repo = self.repos.canonical(repo)
+        existing = self.get(note_id, repo=repo, track=False) if note_id else None
+        if scope is None:
+            scope = existing.scope if existing else REPO
         scope = scope.strip().lower()
         if scope not in SCOPES:
             raise ValueError(f"scope must be one of {SCOPES}")
-        repo = self.repos.canonical(repo)
         if scope in (REPO, OWNER) and not repo:
             raise ValueError(
                 f"A {scope} note requires a repo ID (e.g. github.com/owner/repo). "
@@ -344,6 +361,8 @@ class Store:
         if scope == OWNER and not owner:
             raise ValueError(f"The repository {repo} has no owner to share with. Use scope='repo' or 'shared'.")
         clean_tags = normalize_tags(tags) if tags is not None else None
+        if source is None and existing:
+            source = existing.source
         source = (source or "").strip() or None
         secret = find_secret(title, content, source, " ".join(clean_tags or []))
         if secret:
@@ -354,9 +373,7 @@ class Store:
 
         created = now_iso()
         confirmed = ""
-        updating = bool(note_id)
-        if note_id:
-            existing = self.get(note_id, repo=repo, track=False)
+        if existing:
             note_id, created, confirmed = existing.id, existing.created or created, existing.confirmed
             if clean_tags is None:
                 clean_tags = existing.tags
@@ -376,7 +393,7 @@ class Store:
             source=source,
             created=created,
             updated=now_iso(),
-            origin=repo if scope != REPO else None,
+            origin=(repo or (existing.origin if existing else None)) if scope != REPO else None,
             auto=auto,
             tags=clean_tags or [],
             confirmed=confirmed,
@@ -384,7 +401,7 @@ class Store:
         if not dry_run:
             self._write(note)
             self.sync()
-            history.commit(self.home, f"{'Update' if updating else 'Save'} {note.id}: {note.title}")
+            history.commit(self.home, f"{'Update' if existing else 'Save'} {note.id}: {note.title}")
         return note
 
     def delete(self, note_id: str, repo: Repos = None) -> Note:

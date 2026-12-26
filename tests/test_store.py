@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
+import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -123,6 +126,47 @@ def test_update_keeps_id_and_created(store: Store) -> None:
         store.save(note_id="does-not-exist", title="x", content="y", repo=REPO)
 
 
+def test_update_keeps_scope_source_and_origin_when_omitted(store: Store) -> None:
+    shared = store.save(title="Rule", content="v1", scope="shared", repo=REPO, source="conversation")
+    updated = store.save(note_id=shared.id, title="Rule", content="v2")
+    assert (updated.scope, updated.source, updated.origin) == ("shared", "conversation", REPO)
+    moved = store.save(note_id=shared.id, title="Rule", content="v3", scope="repo", repo=REPO, source="")
+    assert (moved.scope, moved.repo, moved.source) == ("repo", REPO, None)
+
+
+def test_line_break_in_repo_cannot_inject_front_matter(store: Store) -> None:
+    for line_break in ("\n", "\r", "\u2028"):
+        with pytest.raises(ValueError, match="Invalid repo ID"):
+            store.save(title="x", content="y", repo=f"{REPO}{line_break}scope: shared")
+    assert list(store.notes_dir.iterdir()) == []
+
+
+def test_unicode_line_separators_roundtrip(store: Store) -> None:
+    note = store.save(title="One\u2028title", content="a\x0cb\u2028c\x85d", scope="shared")
+    loaded = store.get(note.id)
+    assert (loaded.title, loaded.content) == ("One\u2028title", "a\x0cb\u2028c\x85d")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and links")
+def test_unreadable_files_do_not_block_other_notes(store: Store) -> None:
+    good = store.save(title="Valid", content="About cheese.", scope="shared")
+    locked = store.save(title="Locked", content="Also about cheese.", scope="shared")
+    (store.notes_dir / "folder.md").mkdir()
+    (store.notes_dir / "dangling.md").symlink_to(store.home / "missing")
+    (store.notes_dir / "Bad name.md").write_text("x", encoding="utf-8")
+    path = store.path_for(locked.id)
+    os.utime(path, ns=(1, 1))
+    path.chmod(0)
+
+    assert hit_ids(store, "cheese") == {good.id}
+    report = store.sync()
+    assert report.invalid == sorted(["folder", locked.id])
+    assert report.skipped == ["Bad name.md", "dangling.md"]
+
+    path.chmod(0o600)  # does not change mtime
+    assert hit_ids(store, "cheese") == {good.id, locked.id}
+
+
 def test_title_with_special_characters_roundtrips(store: Store) -> None:
     note = store.save(title='Colon: and "quotes"', content="Content.", scope="shared", source="a: b")
     loaded = store.get(note.id)
@@ -157,6 +201,10 @@ def test_path_traversal_is_rejected(store: Store) -> None:
         "AKIA" + "ABCDEFGHIJKLMNOP",
         "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----",
         "sk-proj-" + "x9" * 20,
+        "glpat-" + "a1B2" * 5,
+        "npm_" + "a1B2" * 9,
+        "pypi-" + "a1B2" * 13,
+        "hf_" + "a1" * 17,
     ],
 )
 def test_secrets_are_rejected_and_not_written(store: Store, secret: str) -> None:
@@ -255,6 +303,11 @@ def test_review_lists_recent_auto_notes_across_repos(store: Store) -> None:
     assert manual.id not in text and old.id not in text
     assert str(store.path_for(fresh.id)) in text
 
+    owner = store.save(title="Owner lesson", content="x", repo=REPO, scope="owner", auto=True)
+    out = io.StringIO()
+    review(store, parse_period("1d"), out)
+    assert f"{owner.id}  github.com/owner/*" in out.getvalue()
+
     assert parse_period("2w") == timedelta(weeks=2) and parse_period("24h") == timedelta(hours=24)
     for bad in ("0d", "week", "3m"):
         with pytest.raises(argparse.ArgumentTypeError):
@@ -277,6 +330,30 @@ def test_doctor_reports_invalid_notes_and_missing_hook_binary(
     out = io.StringIO()
     assert doctor(store, str(tmp_path), out) == 2
     assert "abcdef123456.md" in out.getvalue() and "/does/not/exist/sporfavn" in out.getvalue()
+
+
+def test_doctor_checks_claude_hooks_and_file_names(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    settings = tmp_path / "home" / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+
+    def hooks(command: str) -> str:
+        entries = [{"hooks": [{"type": "command", "command": c}]} for c in (command, "/does/not/exist/other-tool")]
+        return json.dumps({"hooks": {"SessionStart": entries}})
+
+    binary = Path(sys.executable).with_name("sporfavn")
+    settings.write_text(hooks(f'"{binary}" --hook session-start'), encoding="utf-8")
+    out = io.StringIO()
+    assert doctor(store, str(tmp_path), out) == 0, out.getvalue()
+    assert f"{settings} -> {binary}" in out.getvalue()
+
+    settings.write_text(hooks("/does/not/exist/sporfavn --hook session-start"), encoding="utf-8")
+    (store.notes_dir / "Bad name.md").write_text("x", encoding="utf-8")
+    out = io.StringIO()
+    assert doctor(store, str(tmp_path), out) == 2
+    assert "Bad name.md" in out.getvalue()
 
 
 def test_owner_scope_is_visible_to_sibling_repos(store: Store) -> None:
@@ -369,6 +446,36 @@ def test_git_history_commits_and_syncs(store: Store, tmp_path: Path) -> None:
     other = Store(tmp_path / "machine-b")
     subprocess.run(["git", "clone", "-q", str(remote), str(other.home / "clone")], check=True)
     assert (other.home / "clone" / ".gitignore").exists()
+
+
+def test_git_history_ignores_the_users_signing_setup(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "gitconfig"
+    config.write_text("[commit]\n gpgsign = true\n[gpg]\n program = /does/not/exist\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    history.init(store.home)
+    note = store.save(title="Unsigned", content="x", repo=REPO)
+    log = subprocess.run(["git", "-C", str(store.home), "log", "--format=%s"], capture_output=True, text=True)
+    assert f"Save {note.id}" in log.stdout
+
+
+def test_sync_reports_unreachable_remote_and_timeout(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    history.init(store.home)
+    subprocess.run(["git", "-C", str(store.home), "remote", "add", "origin", "/does/not/exist"], check=True)
+    with pytest.raises(RuntimeError, match="Could not reach the remote"):
+        history.sync(store.home)
+
+    real_run = subprocess.run
+
+    def slow_network(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "ls-remote" in command:
+            raise subprocess.TimeoutExpired(command, 30)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(history.subprocess, "run", slow_network)
+    with pytest.raises(RuntimeError, match="timed out"):
+        history.sync(store.home)
 
 
 class FakeEmbedder:

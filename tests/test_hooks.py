@@ -97,6 +97,13 @@ def test_prompt_binary_appends_only_to_model_input_in_local_git_repo(tmp_path: P
     assert not (home / "index.sqlite").exists()
 
 
+def test_prompt_binary_survives_half_an_emoji(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path / "app")], check=True)
+    event = {"cwd": str(tmp_path / "app"), "transformedPrompt": "Cut off \ud83d"}
+    output, _ = hook_binary("prompt", json.dumps(event), tmp_path / "home")
+    assert output == {"modifiedTransformedPrompt": f"Cut off \ud83d\n{PROMPT_REMINDER}"}
+
+
 def test_prompt_skips_non_git_and_invalid_events(tmp_path: Path) -> None:
     home = tmp_path / "home"
     event = {"cwd": str(tmp_path), "transformedPrompt": "Hello"}

@@ -168,6 +168,16 @@ async def test_shared_save_requires_confirmation(tmp_path: Path, mode: str) -> N
         assert "secret" in await call_error(client, "save_note", **bad)
         assert len(prompts) == 1
 
+        # Updating without a scope keeps the note shared, so it needs confirmation too.
+        update = dict(id=saved["id"], title="Shared rule", content="x" * 600, repo=REPO_B)
+        assert (await call(client, "save_note", **update))["scope"] == "shared"
+        assert len(prompts) == 2 and prompts[1].startswith("Update") and "100 more characters" in prompts[1]
+
+    # The client cannot confirm: the shared note is left alone instead of being moved to repo B.
+    async with Client(serve(home), mode=mode) as client:
+        assert "Leave it unchanged" in await call_error(client, "save_note", **update)
+        assert (await call(client, "get_note", id=saved["id"]))["scope"] == "shared"
+
     async with Client(serve(home, confirm_shared=False), mode=mode) as client:
         await call(client, "save_note", **args)
     assert len(list(notes.glob("*.md"))) == 3

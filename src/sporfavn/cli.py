@@ -5,16 +5,17 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from sporfavn import __version__
 
 if TYPE_CHECKING:
-    from sporfavn.store import Store
+    from sporfavn.store import NoteSummary, Store
 
 ENV_WORKSPACE = "SPORFAVN_WORKSPACE"
 
@@ -30,6 +31,12 @@ def parse_period(value: str) -> timedelta:
     return timedelta(**{_UNITS[match.group(2)]: int(match.group(1))})
 
 
+def _where(note: "NoteSummary") -> str:
+    if note.scope == "shared":
+        return f"shared (from {note.origin or 'unknown repo'})"
+    return note.repo or "unknown repo"
+
+
 def review(store: "Store", period: timedelta, out: TextIO, now: datetime | None = None) -> int:
     """Print automatic memories from the period, most recently updated first. Returns the count."""
     notes = store.auto_since((now or datetime.now().astimezone()) - period)
@@ -38,9 +45,8 @@ def review(store: "Store", period: timedelta, out: TextIO, now: datetime | None 
         return 0
     print(f"{len(notes)} automatic memories, most recently updated first:\n", file=out)
     for note in notes:
-        where = note.repo if note.scope == "repo" else f"shared (from {note.origin or 'unknown repo'})"
         when = (note.updated or "")[:16].replace("T", " ")
-        print(f"{when}  {note.id}  {where}", file=out)
+        print(f"{when}  {note.id}  {_where(note)}", file=out)
         print(f"  {' '.join(note.title.split())}", file=out)
         print(f"  {store.path_for(note.id)}", file=out)
     print("\nEdit or delete the files directly; Sporfavn picks up the changes on the next call.", file=out)
@@ -55,13 +61,31 @@ def stale(store: "Store", period: timedelta, out: TextIO, now: datetime | None =
         return 0
     print(f"{len(notes)} memories not updated, confirmed or read in the period, oldest first:\n", file=out)
     for note, last in notes:
-        where = note.repo if note.scope != "shared" else f"shared (from {note.origin or 'unknown repo'})"
         when = last.strftime("%Y-%m-%d") if last else "unknown"
-        print(f"{when}  {note.id}  {where}", file=out)
+        print(f"{when}  {note.id}  {_where(note)}", file=out)
         print(f"  {' '.join(note.title.split())}", file=out)
         print(f"  {store.path_for(note.id)}", file=out)
     print("\nConfirm the ones still correct with `sporfavn --confirm ID ...`; edit or delete the rest.", file=out)
     return len(notes)
+
+
+def _hook_binaries(path: Path) -> list[str]:
+    """The programs run by Sporfavn's hooks in a Copilot or Claude Code settings file."""
+    commands: list[str] = []
+
+    def collect(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                collect(item)
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("command", "bash") and isinstance(value, str) and "sporfavn" in value:
+                    commands.append(value)
+                else:
+                    collect(value)
+
+    collect(json.loads(path.read_text(encoding="utf-8")))
+    return sorted({shlex.split(command)[0] for command in commands})
 
 
 def doctor(store: "Store", workspace: str | None, out: TextIO) -> int:
@@ -81,9 +105,11 @@ def doctor(store: "Store", workspace: str | None, out: TextIO) -> int:
     mode = store.home.stat().st_mode & 0o777
     line(mode & 0o077 == 0, f"data folder {store.home} (permissions {mode:o})")
     report = store.sync()
-    line(not report.invalid, f"{report.total} notes, {len(report.invalid)} invalid")
-    for note_id in report.invalid:
-        print(f"       invalid: {store.path_for(note_id)}", file=out)
+    unusable = [store.path_for(note_id) for note_id in report.invalid]
+    unusable += [store.notes_dir / name for name in report.skipped]
+    line(not unusable, f"{report.total + len(report.skipped)} notes, {len(unusable)} invalid")
+    for path in unusable:
+        print(f"       invalid: {path}", file=out)
     auto = len(store.auto_since(datetime(1970, 1, 1).astimezone()))
     line(None, f"{auto} saved automatically, {len(list(store.trash_dir.glob('*.md')))} in the trash")
     if store.repos.aliases_path.exists():
@@ -111,13 +137,18 @@ def doctor(store: "Store", workspace: str | None, out: TextIO) -> int:
         embedder = store.ranker.embedder
         works = embedder.embed(["test"]) is not None
         line(works, f"semantic search: {embedder.model} via {embedder.url}")
-    hooks = Path.home() / ".copilot" / "hooks" / "sporfavn.json"
-    if hooks.exists():
-        commands = re.findall(r'"(?:command|bash)"\s*:\s*"([^"]+)"', hooks.read_text(encoding="utf-8"))
-        binaries = {shlex.split(c)[0] for c in commands if c.strip()}
-        line(all(Path(b).exists() for b in binaries), f"hooks: {hooks} -> {', '.join(sorted(binaries)) or '-'}")
-    else:
-        line(None, f"hooks: no {hooks}")
+    for hooks in (Path.home() / ".copilot" / "hooks" / "sporfavn.json", Path.home() / ".claude" / "settings.json"):
+        try:
+            binaries = _hook_binaries(hooks)
+        except FileNotFoundError:
+            binaries = []
+        except (OSError, ValueError) as exc:
+            line(False, f"hooks: cannot read {hooks} ({exc})")
+            continue
+        if binaries:
+            line(all(shutil.which(b) for b in binaries), f"hooks: {hooks} -> {', '.join(binaries)}")
+        else:
+            line(None, f"hooks: none in {hooks}")
     summary = f"{problems} problem{'s' if problems != 1 else ''}." if problems else "All good."
     print(f"\n{summary}", file=out)
     return problems
