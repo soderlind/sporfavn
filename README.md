@@ -1,6 +1,6 @@
 # Sporfavn
 
-Sporfavn gives GitHub Copilot in VS Code a local memory across the repos on your machine. It is an MCP server that runs locally over stdio. It needs no cloud services or API keys. The idea is borrowed from the memory part of OpenClaw, but the code is written from scratch and does not depend on OpenClaw.
+Sporfavn gives GitHub Copilot and [Claude Code](#claude-code) a local memory across the repos on your machine. It is an MCP server that runs locally over stdio. It needs no cloud services or API keys. The idea is borrowed from the memory part of OpenClaw, but the code is written from scratch and does not depend on OpenClaw.
 
 - Each memory is stored as one readable Markdown file in `~/.sporfavn/notes/<id>.md`. You can override the folder with `SPORFAVN_HOME`.
 - Full-text search uses SQLite FTS5 (`~/.sporfavn/index.sqlite`). The index is derived from the files. Before every search and lookup, Sporfavn checks whether files have been changed, added or deleted. So you can edit or delete notes by hand, and the index can be deleted and rebuilt at any time.
@@ -102,7 +102,7 @@ Use `~/.copilot/hooks/sporfavn.json` for all repos, replacing the example binary
 }
 ```
 
-**Optional fallback:** If your client lacks `userPromptTransformed`, use `agentStop` with `--hook stop` instead. It reads the transcript and can request one extra turn after tool use or an expressed preference without a save. Copilot may display that reminder as a new message. Leave it out to avoid the interruption.
+**Optional Copilot fallback:** If your client lacks `userPromptTransformed`, use `agentStop` with `--hook stop` instead. It reads the transcript and can request one extra turn after tool use or an expressed preference without a save. Copilot may display that reminder as a new message. Leave it out to avoid the interruption.
 
 In VS Code, **Copilot** must be selected as **Session Target**. The hooks appear under **Open Customizations → Hooks**, or with `/hooks` in chat. Hooks are in preview and may change (see the [documentation](https://code.visualstudio.com/docs/agent-customization/hooks)).
 
@@ -227,6 +227,31 @@ You have a local memory via the MCP server Sporfavn (save_note, search_notes, li
 > How do I want my commit messages? Check Sporfavn, and also tell me if you find anything about how tests are run.
 
 VS Code asks you to confirm the shared note in repo A. In repo B, Copilot should find the shared note about commit messages, with repo A as its origin. The test command from repo A should not show up. You can check the files directly in `~/.sporfavn/notes/`.
+
+## Claude Code
+
+Use the absolute path from `command -v sporfavn` in both examples. Register the server once. Claude Code reports the workspace via MCP roots, so `SPORFAVN_WORKSPACE` is not needed.
+
+```sh
+claude mcp add --scope user sporfavn -- /Users/you/.local/bin/sporfavn
+```
+
+In `~/.claude/settings.json`, append each entry to the matching array under `hooks`. Keep existing entries and other events.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "'/Users/you/.local/bin/sporfavn' --hook session-start", "timeout": 10 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "'/Users/you/.local/bin/sporfavn' --hook prompt", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+Append the [Copilot instructions](#copilot-instructions) to `~/.claude/CLAUDE.md` **without** the `---` frontmatter. The [Claude Code hooks](https://code.claude.com/docs/en/hooks) add session context and the same Git-only reminder as system reminders, not chat messages. They don't rewrite your prompt or start another turn. Leave out `Stop`: Sporfavn ignores it in Claude Code.
 
 ## Note format
 

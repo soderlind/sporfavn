@@ -1,6 +1,6 @@
 # Architecture
 
-Sporfavn is a local MCP server that gives Copilot memory across repositories. Notes are Markdown files on disk; a SQLite index makes them searchable. One binary (`sporfavn`) serves MCP over stdio, runs the Copilot hooks and offers maintenance commands.
+Sporfavn is a local MCP server that gives Copilot and Claude Code memory across repositories. Notes are Markdown files on disk; a SQLite index makes them searchable. One binary (`sporfavn`) serves MCP over stdio, runs the hooks and offers maintenance commands.
 
 Domain terms (note, scope, repo ID, alias, visible, save policy, ranker, …) are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are recorded in [adr/](adr/).
 
@@ -28,7 +28,7 @@ flowchart TD
 |---|---|---|
 | `cli.py` | Argument parsing, `--doctor`, `--review`, `--stale`, `--confirm`, `--reindex`, `--git-init`, `--sync`. Help in a terminal, MCP server otherwise. | `main(argv)` |
 | `server.py` | MCP tools (`save_note`, `search_notes`, `get_note`, `list_notes`, `delete_note`), prompts, elicitation for cross-repo saves, the workspace repo from `SPORFAVN_WORKSPACE` or client roots. | `build_server(store, workspace_repo, policy) -> MCPServer`, `WorkspaceRepo` |
-| `hooks.py` | Copilot hooks: session context (titles only), a model-only reminder and an optional stop hook. Never imports `mcp`; returns `{}` on error. | `run(name, stdin, stdout, store)` |
+| `hooks.py` | Session context (titles only), a model-only reminder and an optional Copilot stop hook. Never imports `mcp`; returns `{}` on error. | `run(name, stdin, stdout, store)` |
 | `policy.py` | When Copilot may save on its own (`<home>/ignore`), which scopes need confirmation, and the rule text given to agents. | `SavePolicy(store, confirm_shared)` |
 | `store.py` | Notes on disk, the derived index, visibility, search, trash, usage counts. | `Store(home)`: `save`, `get`, `search`, `similar`, `recent`, `delete`, `confirm`, `sync`, `rebuild`, … |
 | `repo.py` | Normalizing repo IDs, detecting them with git, aliases, picking the repo for a tool call. | `RepoIds(home, git)`: `canonical`, `detect`, `for_tool`, `for_save`; `normalize_repo` |
@@ -65,10 +65,11 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`.
 5. `Store.save` writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
 
-**Hooks**:
-1. `session-start` returns the repo ID, silent save rules and visible note titles as `additionalContext`.
-2. `prompt` handles `userPromptTransformed`. It requires a Git worktree and a nonempty `transformedPrompt`. `SavePolicy` checks aliases and ignore patterns without opening SQLite. For eligible repos the hook returns `modifiedTransformedPrompt`: the original model input plus a one-line reminder. It neither reads the transcript nor queues a message.
-3. `stop` is an opt-in alternative. It reads the transcript and blocks once when the last turn did work (or stated a preference) without saving. Its reason can appear as a user message. The reminder and `/summarize-and-remember` both instruct the agent to end without a reply.
+**Hooks**: `_claude_event` matches the expected `hook_event_name` without a `timestamp`. Copilot's PascalCase events also send `hook_event_name`, but include a timestamp. Claude Code receives context inside `hookSpecificOutput` with `hookEventName` and `additionalContext`.
+
+1. `session-start` returns the repo ID, silent save rules and visible note titles as top-level `additionalContext` for Copilot or nested context for Claude Code (`SessionStart`).
+2. `prompt` requires a Git worktree and a nonempty prompt. `SavePolicy` checks aliases and ignore patterns without opening SQLite. Copilot's `userPromptTransformed` gets `modifiedTransformedPrompt`: the original `transformedPrompt` plus the reminder. Claude Code's `UserPromptSubmit` checks `prompt` but returns just the reminder as context. Neither reads the transcript nor queues a message.
+3. `stop` returns `{}` for Claude Code without reading the transcript. In Copilot it is an opt-in alternative that reads the transcript and blocks once when the last turn did work (or stated a preference) without saving. Its reason can appear as a user message. The reminder and `/summarize-and-remember` both instruct the agent to end without a reply.
 
 ## Invariants
 

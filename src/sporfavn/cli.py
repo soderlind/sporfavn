@@ -155,7 +155,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--hook",
         choices=("session-start", "prompt", "stop"),
-        help="Run as a Copilot hook: read the event as JSON from stdin and write the reply to stdout.",
+        help="Run a Copilot or Claude Code hook (stop is Copilot only). Read JSON from stdin and write JSON to stdout.",
     )
     parser.add_argument(
         "--serve",

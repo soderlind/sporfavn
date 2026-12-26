@@ -1,9 +1,9 @@
-"""Copilot hooks that make saving and recall automatic.
+"""Copilot and Claude Code hooks that make saving and recall automatic.
 
 - `session-start`: adds the repo ID, saving rules and the titles of known memories
   to the context of a new session.
 - `prompt`: appends a model-only reminder in Git worktrees.
-- `stop` (opt-in): when the agent finishes a turn in which it did something but saved
+- `stop` (Copilot only, opt-in): when the agent finishes a turn in which it did something but saved
   nothing, it gets one extra turn to save lasting lessons.
 
 Repositories in `~/.sporfavn/ignore` get no extra turn and no prompt to save.
@@ -86,14 +86,26 @@ def _format_title(note: NoteSummary) -> str:
     return f"- {json.dumps(title, ensure_ascii=False)} (id {note.id}, {where}{auto})"
 
 
-def prompt_reminder(event: dict[str, Any], policy: SavePolicy) -> dict[str, str]:
-    prompt = event.get("transformedPrompt")
+def _claude_event(event: dict[str, Any], name: str) -> bool:
+    # Copilot's VS Code-compatible hooks use the same event names but include a timestamp.
+    return event.get("hook_event_name") == name and "timestamp" not in event
+
+
+def _claude_context(name: str, context: str) -> dict[str, dict[str, str]]:
+    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": context}}
+
+
+def prompt_reminder(event: dict[str, Any], policy: SavePolicy) -> dict[str, Any]:
+    claude = _claude_event(event, "UserPromptSubmit")
+    prompt = event.get("prompt" if claude else "transformedPrompt")
     cwd = event.get("cwd")
     if not isinstance(prompt, str) or not prompt.strip() or not isinstance(cwd, str) or not cwd:
         return {}
     repo = detect_repo(cwd, require_worktree=True)
     if not repo or policy.ignored(repo):
         return {}
+    if claude:
+        return _claude_context("UserPromptSubmit", PROMPT_REMINDER)
     return {"modifiedTransformedPrompt": f"{prompt}\n{PROMPT_REMINDER}"}
 
 
@@ -133,6 +145,8 @@ def _last_turn(transcript: str | None) -> tuple[bool, int, str] | None:
 
 
 def stop_decision(event: dict[str, Any], policy: SavePolicy | None = None) -> dict[str, Any]:
+    if _claude_event(event, "Stop"):
+        return {}
     # Only one extra turn: if we already forced one, let the agent go.
     if event.get("stop_hook_active") or event.get("stopHookActive"):
         return {}
@@ -154,11 +168,16 @@ def run(name: str, stdin: TextIO, stdout: TextIO, store: Store | None = None) ->
         if not isinstance(event, dict):
             event = {}
         if name == "session-start":
-            output: dict[str, Any] = {"additionalContext": session_context(store or Store(), event.get("cwd"))}
+            context = session_context(store or Store(), event.get("cwd"))
+            output: dict[str, Any] = (
+                _claude_context("SessionStart", context)
+                if _claude_event(event, "SessionStart")
+                else {"additionalContext": context}
+            )
         elif name == "prompt":
             output = prompt_reminder(event, SavePolicy(store))
         elif name == "stop":
-            output = stop_decision(event, SavePolicy(store or Store()))
+            output = stop_decision(event, SavePolicy(store))
         else:
             raise ValueError(f"unknown hook: {name}")
     except Exception as exc:  # noqa: BLE001 - a hook must never stop the user
