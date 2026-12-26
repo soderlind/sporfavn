@@ -75,16 +75,20 @@ def _git(cwd: Path, *args: str) -> str | None:
     return value if out.returncode == 0 and value else None
 
 
-def detect_repo(workspace: Path | str, git: Git = _git) -> str | None:
+def detect_repo(workspace: Path | str, git: Git = _git, *, require_worktree: bool = False) -> str | None:
     """`origin` (or the first remote) gives e.g. `github.com/owner/repo`.
 
     Without a remote, `local/<folder name>` is used for the git root or the working folder.
-    Returns None if the folder does not exist. Aliases are not applied; see `RepoIds.detect`.
+    Returns None for missing folders and, with require_worktree, outside Git worktrees.
+    Aliases are not applied; see `RepoIds.detect`.
     """
     path = Path(workspace).expanduser()
     if not path.is_dir():
         return None
     path = path.resolve()
+    toplevel = git(path, "rev-parse", "--show-toplevel") if require_worktree else None
+    if require_worktree and not toplevel:
+        return None
 
     remotes = (git(path, "remote") or "").split()
     if remotes:
@@ -96,7 +100,7 @@ def detect_repo(workspace: Path | str, git: Git = _git) -> str | None:
             except ValueError:
                 pass
 
-    toplevel = git(path, "rev-parse", "--show-toplevel")
+    toplevel = toplevel or git(path, "rev-parse", "--show-toplevel")
     root = Path(toplevel) if toplevel else path
     return normalize_repo(f"local/{root.name}")
 

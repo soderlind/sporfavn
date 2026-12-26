@@ -2,7 +2,8 @@
 
 - `session-start`: adds the repo ID, saving rules and the titles of known memories
   to the context of a new session.
-- `stop`: when the agent finishes a turn in which it did something but saved
+- `prompt`: appends a model-only reminder in Git worktrees.
+- `stop` (opt-in): when the agent finishes a turn in which it did something but saved
   nothing, it gets one extra turn to save lasting lessons.
 
 Repositories in `~/.sporfavn/ignore` get no extra turn and no prompt to save.
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from sporfavn.notes import OWNER, REPO
-from sporfavn.policy import STOP_PROMPT, SavePolicy
+from sporfavn.policy import PROMPT_REMINDER, STOP_PROMPT, SavePolicy
 from sporfavn.repo import detect_repo
 from sporfavn.store import NoteSummary, Store
 
@@ -85,6 +86,17 @@ def _format_title(note: NoteSummary) -> str:
     return f"- {json.dumps(title, ensure_ascii=False)} (id {note.id}, {where}{auto})"
 
 
+def prompt_reminder(event: dict[str, Any], policy: SavePolicy) -> dict[str, str]:
+    prompt = event.get("transformedPrompt")
+    cwd = event.get("cwd")
+    if not isinstance(prompt, str) or not prompt.strip() or not isinstance(cwd, str) or not cwd:
+        return {}
+    repo = detect_repo(cwd, require_worktree=True)
+    if not repo or policy.ignored(repo):
+        return {}
+    return {"modifiedTransformedPrompt": f"{prompt}\n{PROMPT_REMINDER}"}
+
+
 def _last_turn(transcript: str | None) -> tuple[bool, int, str] | None:
     """Read the last turn from the transcript: (saved?, number of tool calls, the user's message).
 
@@ -143,6 +155,8 @@ def run(name: str, stdin: TextIO, stdout: TextIO, store: Store | None = None) ->
             event = {}
         if name == "session-start":
             output: dict[str, Any] = {"additionalContext": session_context(store or Store(), event.get("cwd"))}
+        elif name == "prompt":
+            output = prompt_reminder(event, SavePolicy(store))
         elif name == "stop":
             output = stop_decision(event, SavePolicy(store or Store()))
         else:

@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--sync", action="store_true", help="Sync the data folder with the git remote origin, and exit.")
     parser.add_argument(
         "--hook",
-        choices=("session-start", "stop"),
+        choices=("session-start", "prompt", "stop"),
         help="Run as a Copilot hook: read the event as JSON from stdin and write the reply to stdout.",
     )
     parser.add_argument(
