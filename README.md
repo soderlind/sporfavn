@@ -153,10 +153,18 @@ Then set `SPORFAVN_EMBEDDINGS=ollama` in the server's `env` in `mcp.json`. Optio
 
 ## Install, run and test
 
-You need [uv](https://docs.astral.sh/uv/) and Python 3.10 or newer.
+You need [uv](https://docs.astral.sh/uv/) and Python 3.10 or newer. To just use Sporfavn, install it straight from GitHub:
 
 ```sh
-cd /path/to/sporfavn
+uv tool install git+https://github.com/soderlind/sporfavn   # installs the command to ~/.local/bin/sporfavn
+uv tool upgrade sporfavn                                    # later: update to the latest main
+```
+
+To work on Sporfavn, clone it and install it in editable mode:
+
+```sh
+git clone https://github.com/soderlind/sporfavn.git
+cd sporfavn
 uv tool install --editable .     # installs the command to ~/.local/bin/sporfavn
 sporfavn --where                 # shows data folder, workspace and repo ID
 sporfavn --doctor                # checks the setup
