@@ -24,7 +24,14 @@ from pydantic import BaseModel, Field
 
 from sporfavn import __version__
 from sporfavn.notes import Note, text_version
-from sporfavn.policy import ENV_CONFIRM_SHARED, SAVE_RULES, SILENT_SAVES, STOP_PROMPT, SavePolicy
+from sporfavn.policy import (
+    ENV_CONFIRM_SHARED,
+    RESOLVE_SIMILAR,
+    SAVE_RULES,
+    SILENT_SAVES,
+    STOP_PROMPT,
+    SavePolicy,
+)
 from sporfavn.repo import detect_repo
 from sporfavn.store import OWNER, REPO, SHARED, NoteNotFound, Store
 
@@ -324,8 +331,8 @@ def build_server(
     ) -> dict[str, Any]:
         """Save a new memory, or update an existing one when `id` is given.
 
-        Save proactively when you learn something lasting. The reply shows similar notes;
-        update one of them rather than creating duplicates.
+        Save proactively when you learn something lasting. The reply shows similar notes
+        and how to resolve them, so duplicates and contradictions do not pile up.
         """
         if not isinstance(confirmation, AcceptedElicitation) or not confirmation.data.confirm:
             raise ToolError("The user did not confirm the save. Nothing was saved.")
@@ -333,7 +340,7 @@ def build_server(
             return policy.ignored_reply(plan.repo)
         note = store.save(**plan.args)
         similar = store.similar(note.title, repo=plan.repo, exclude=note.id)
-        return {
+        reply = {
             "id": note.id,
             "status": "updated" if id else "created",
             "scope": note.scope,
@@ -342,8 +349,15 @@ def build_server(
             "auto": note.auto,
             "tags": note.tags,
             "path": str(store.path_for(note.id)),
-            "similar": [{"id": h.id, "title": h.title, "scope": h.scope} for h in similar],
+            "similar": [
+                {"id": h.id, "title": h.title, "scope": h.scope, "auto": h.auto, "snippet": h.snippet}
+                for h in similar
+            ],
         }
+        # An update is usually the result of resolving similar notes, so do not start over.
+        if similar and not id:
+            reply["resolve_similar"] = RESOLVE_SIMILAR
+        return reply
 
     @mcp.tool(annotations=ToolAnnotations(title="Search memories", read_only_hint=True, open_world_hint=False))
     @user_errors

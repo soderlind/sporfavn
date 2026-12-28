@@ -64,7 +64,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 2. `SavePolicy.skips` drops automatic saves in ignored repos (reply `status: ignored`).
 3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked. On update it also fills in an omitted `scope`, `source` and `tags` from the existing note, so step 4 sees the real scope.
 4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. So is an update that limits a shared or owner note to one repo. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`. `delete_note` follows the same rule.
-5. `Store.save` gets the settled scope and the version of the note that was checked. Under a lock shared by all server processes, it refuses to write if the note has changed, and copies the old file to `versions/`. It writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
+5. `Store.save` gets the settled scope and the version of the note that was checked. Under a lock shared by all server processes, it refuses to write if the note has changed, and copies the old file to `versions/`. It writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes. For a new note it adds `RESOLVE_SIMILAR` from `policy.py`, which tells the agent how to settle duplicates and contradictions.
 
 **Hooks**: `_claude_event` matches the expected `hook_event_name` without a `timestamp`. Copilot's PascalCase events also send `hook_event_name`, but include a timestamp. Claude Code receives context inside `hookSpecificOutput` with `hookEventName` and `additionalContext`.
 
