@@ -484,10 +484,12 @@ class Store:
 
     def _keep_version(self, note_id: str) -> None:
         """Copy the note as it is now, so an update never loses anything. Call with the lock held."""
-        if not self.versions_dir.exists():
-            self.versions_dir.mkdir(mode=0o700)
-            # Git history would otherwise store everything twice.
-            (self.versions_dir / ".gitignore").write_text("*\n", encoding="utf-8")
+        self.versions_dir.mkdir(mode=0o700, exist_ok=True)
+        # Git history would otherwise store everything twice, and sync it. Checked every time, since the
+        # file can be missing or empty after an interrupted update.
+        ignore = self.versions_dir / ".gitignore"
+        if not ignore.exists() or not ignore.stat().st_size:
+            ignore.write_text("*\n", encoding="utf-8")
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
         shutil.copy2(self.path_for(note_id), self.versions_dir / f"{note_id}-{stamp}.md")
 

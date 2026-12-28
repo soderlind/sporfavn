@@ -49,6 +49,7 @@ RESOLVE_SIMILAR = (
     "Same lesson: update the older note with the combined text and delete the new one. "
     "The new one replaces it: update the older note with what is true now and delete the new one. "
     "The new one is wrong: delete it. Both are true or merely related: keep both. "
+    "Leave notes with scope owner or shared as they are unless the user asked: changing them needs confirmation. "
     "A note with auto=false was saved at the user's request, so only the user's own words can overrule it, "
     "and it keeps auto=false when you update it. If it is unclear which is right, keep both."
 )

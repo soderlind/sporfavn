@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- When a new memory resembles existing ones, `save_note` tells the agent how to resolve them: combine, replace, drop or keep both. Memories the user asked for are only overruled by the user ([#5]).
+- When a new memory resembles existing ones, `save_note` tells the agent how to resolve them: combine, replace, drop or keep both. Memories the user asked for are only overruled by the user, and owner and shared memories are left alone ([#5]).
 - Every update keeps the old version in `~/.sporfavn/versions/`, also without git history. `sporfavn --versions ID` lists them ([#5]).
 - The secret check also catches bearer tokens, passwords in URLs, and random-looking values after words like `password=` or `api_key:` ([#5]).
 - MIT license ([#5]).

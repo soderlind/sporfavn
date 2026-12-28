@@ -355,7 +355,9 @@ def build_server(
             ],
         }
         # An update is usually the result of resolving similar notes, so do not start over.
-        if similar and not id:
+        # Changes the user must confirm cannot be made silently, so they are not suggested.
+        silent = [h for h in similar if not policy.needs_confirmation(h.scope)]
+        if silent and not id and not policy.needs_confirmation(note.scope):
             reply["resolve_similar"] = RESOLVE_SIMILAR
         return reply
 

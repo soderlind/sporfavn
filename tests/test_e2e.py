@@ -217,6 +217,11 @@ async def test_workspace_repo_is_default(tmp_path: Path) -> None:
         assert dup["resolve_similar"] == RESOLVE_SIMILAR and "resolve_similar" not in saved
         again = await call(client, "save_note", id=dup["id"], title="Build step for release", content="Same.", auto=True)
         assert again["similar"] and "resolve_similar" not in again
+
+        # Changing shared notes needs the user, so nothing is suggested when only those are similar.
+        Store(home).save(title="Deploy checklist", content="Shared.", scope="shared", repo=REPO_B)
+        related = await call(client, "save_note", title="Deploy checklist here", content="Local.", auto=True)
+        assert [n["scope"] for n in related["similar"]] == ["shared"] and "resolve_similar" not in related
         assert (await call(client, "get_note", id=dup["id"]))["auto"] is True
         assert (await call(client, "save_note", id=dup["id"], title="Release", content="Removed."))["status"] == "updated"
 
