@@ -281,6 +281,10 @@ Repo notes have `scope: repo` and `repo: github.com/owner/repo`. Owner notes hav
 
 See [docs/architecture.md](docs/architecture.md) for the modules, flows and invariants, [GLOSSARY.md](GLOSSARY.md) for the domain terms, and [docs/adr/](docs/adr/) for the decisions behind them.
 
+## License
+
+MIT, see [LICENSE](LICENSE).
+
 ## AI contribution attribution
 
 Parts of this project were developed with the help of AI tools. Contributions with such help are marked like this:

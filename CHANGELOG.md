@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- MIT license.
+
 ## [0.2.0] - 2026-12-26
 
 **Upgrading:** to get the quiet reminders in Copilot, replace the `agentStop` entry in `~/.copilot/hooks/sporfavn.json` with `userPromptTransformed` and change `--hook stop` to `--hook prompt` (see the [README](README.md#automatic-saving-and-recall)). Restart MCP servers that are already running. The search index is rebuilt automatically the first time.
