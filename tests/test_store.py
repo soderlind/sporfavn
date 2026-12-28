@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,7 +18,8 @@ from typing import Any
 import pytest
 
 from sporfavn import history
-from sporfavn.cli import doctor, main, parse_period, review
+from sporfavn.cli import doctor, main, parse_period, review, versions
+from sporfavn.guard import find_secret
 from sporfavn.policy import SavePolicy
 from sporfavn.ranking import HybridRanker
 from sporfavn.repo import normalize_repo
@@ -164,6 +166,32 @@ def test_only_one_of_several_concurrent_updates_wins(store: Store) -> None:
     assert [store.get(note.id, repo=REPO).content] == saved
 
 
+def test_update_keeps_the_old_version(store: Store) -> None:
+    history.init(store.home)
+    (store.home / ".gitignore").write_text("index.sqlite*\n", encoding="utf-8")  # from before versions existed
+    store.versions_dir.mkdir()  # left behind by an interrupted update
+    note = store.save(title="Rule", content="v1", repo=REPO)
+    path = store.path_for(note.id)
+    path.write_text(path.read_text().replace("v1", "edited by hand"), encoding="utf-8")
+    edited = path.read_bytes()
+    store.save(note_id=note.id, title="Rule", content="v2", repo=REPO)
+    store.save(note_id=note.id, title="Rule", content="v3", repo=REPO)
+    longer = store.notes_dir / f"{note.id}-2.md"  # an ID that starts with the other one
+    longer.write_bytes(edited)
+    store.save(note_id=longer.stem, title="Other", content="x", repo=REPO)
+
+    old = store.versions(note.id)
+    assert ["v2" in p.read_text() for p in old] == [True, False] and old[1].read_bytes() == edited
+    assert hit_ids(store, "edited") == set()  # old versions are not searched
+    tracked = subprocess.run(["git", "-C", str(store.home), "ls-files"], capture_output=True, text=True, check=True)
+    assert "versions" not in tracked.stdout
+
+    out = io.StringIO()
+    assert versions(store, note.id, out) == 2 and str(old[0]) in out.getvalue()
+    path.write_bytes(old[1].read_bytes())  # going back is a plain copy
+    assert store.get(note.id, repo=REPO).content == "edited by hand"
+
+
 def test_line_break_in_repo_cannot_inject_front_matter(store: Store) -> None:
     for line_break in ("\n", "\r", "\u2028"):
         with pytest.raises(ValueError, match="Invalid repo ID"):
@@ -252,6 +280,21 @@ def test_path_traversal_is_rejected(store: Store) -> None:
         "npm_" + "a1B2" * 9,
         "pypi-" + "a1B2" * 13,
         "hf_" + "a1" * 17,
+        "postgres://app:s3cr3tpw" + "@db.internal/prod",
+        "redis://:kj3hfs8" + "@cache:6379",
+        "Authorization: Bearer " + "a1B2c3D4" * 4,
+        "DB_PASSWORD=" + "Xk29fjkd",
+        "password: '" + "winter7!sun'",
+        'password="' + 'Xk29fjkd!()"',
+        "password=" + "Xk29fjkd()",
+        'password="' + 'Xk29.fjkd"',
+        "secret: " + "%58k29fjkd",
+        "api_key=" + "Xk29fjkd/AbCd1234+z8=",
+        "**Password:** " + "Xk29fjkd",
+        "postgres://app:" + "%58k29fjkd@db.internal/prod",
+        "postgres://app:" + "fjk(d)q@db.internal/prod",
+        "Authorization: Bearer " + "Xk29fjkd/AbCd1234",
+        '{"api_key": "' + 'q8w7e6r5t4y3"}',
     ],
 )
 def test_secrets_are_rejected_and_not_written(store: Store, secret: str) -> None:
@@ -261,12 +304,34 @@ def test_secrets_are_rejected_and_not_written(store: Store, secret: str) -> None
     assert list(store.notes_dir.iterdir()) == []
 
 
-def test_ordinary_text_is_not_mistaken_for_secret(store: Store) -> None:
-    store.save(
-        title="Secrets",
-        content="The token is in 1Password under \"GitHub CI\". Use task-list and sk-learn, never password=hunter2 in code.",
-        repo=REPO,
-    )
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The token is in 1Password under \"GitHub CI\". Use task-list and sk-learn, never password=hunter2 in code.",
+        "password: 1Password, vault Team2",
+        "Set `API_KEY=$OPENAI_KEY_2` or `token=os.environ['GH_TOKEN_2']` in CI.",
+        "token = process.env.TOKEN_V2, secret: ${{ secrets.DEPLOY_KEY_01 }}",
+        "ACCESS_TOKEN=GITHUB_TOKEN_2025 and secret_key=./secrets/prod-2025/key1.pem",
+        "api_key=your-api-key-123 and password=<at-least-12-chars>",
+        "max_tokens=4096 and token_budget: 100000",
+        "(password=$DB_PASS_2), `token=${GH_TOKEN_2}`, secret=%API_KEY_2%, password: {db_password_12}",
+        "token = getenv('GH_TOKEN_2') or token=settings.auth.token_v2 or secret=load_secret(12)",
+        "secret: op://Team2/github-2025/token, private_key: /Users/me/keys/id_2025, 'secret': 'certs/Prod-2025.pem'",
+        "password: \"at least 12 characters and 2 digits\"",
+        "Local database: postgres://postgres:postgres@localhost:5432/app or mysql://root:root@db/app",
+        "Clone with https://user:$TOKEN@github.com/o/r or https://USER:PASSWORD@example.com",
+        "Send `Authorization: Bearer <token>`; bearer token-authentication-is-required here.",
+    ],
+)
+def test_ordinary_text_is_not_mistaken_for_secret(store: Store, text: str) -> None:
+    store.save(title="Secrets", content=text, repo=REPO)
+
+
+@pytest.mark.parametrize("part", ["a.", "a-", "a://", "token=A1_", "bearer ", "secret={", "password=/a"])
+def test_secret_check_is_fast_on_long_text(part: str) -> None:
+    start = time.perf_counter()
+    find_secret(part * 50_000)
+    assert time.perf_counter() - start < 2  # milliseconds in practice; quadratic patterns take 10 s or more
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")

@@ -88,6 +88,26 @@ def _hook_binaries(path: Path) -> list[str]:
     return sorted({shlex.split(command)[0] for command in commands})
 
 
+def versions(store: "Store", note_id: str, out: TextIO) -> int:
+    """Print earlier versions of a note, newest first. Returns the count."""
+    from sporfavn.notes import parse
+
+    paths = store.versions(note_id)
+    if not paths:
+        print(f"No earlier versions of {note_id}.", file=out)
+        return 0
+    print(f"{len(paths)} earlier versions of {note_id}, newest first:\n", file=out)
+    for path in paths:
+        try:
+            note = parse(path.read_text(encoding="utf-8"), fallback_id=note_id)
+            text = f"{note.updated[:16].replace('T', ' ')}  {' '.join(note.title.split())}"
+        except (OSError, ValueError) as exc:
+            text = f"cannot read: {exc}"
+        print(f"{text}\n  {path}", file=out)
+    print(f"\nTo go back, copy a version over {store.path_for(note_id)}.", file=out)
+    return len(paths)
+
+
 def doctor(store: "Store", workspace: str | None, out: TextIO) -> int:
     """Check the setup. Returns the number of problems."""
     from sporfavn import history
@@ -113,7 +133,8 @@ def doctor(store: "Store", workspace: str | None, out: TextIO) -> int:
     for path in unusable:
         print(f"       invalid: {path}", file=out)
     auto = len(store.auto_since(datetime(1970, 1, 1).astimezone()))
-    line(None, f"{auto} saved automatically, {len(list(store.trash_dir.glob('*.md')))} in the trash")
+    line(None, f"{auto} saved automatically, {len(list(store.trash_dir.glob('*.md')))} in the trash, "
+         f"{len(list(store.versions_dir.glob('*.md')))} old versions")
     if store.repos.aliases_path.exists():
         try:
             json.loads(store.repos.aliases_path.read_text(encoding="utf-8"))
@@ -180,6 +201,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--confirm", nargs="+", metavar="ID", help="Mark memories as confirmed (still correct), and exit."
     )
+    parser.add_argument("--versions", metavar="ID", help="Show earlier versions of a memory, and exit.")
     parser.add_argument("--doctor", action="store_true", help="Check the setup, and exit.")
     parser.add_argument(
         "--git-init", action="store_true", help="Make the data folder a git repository with automatic commits, and exit."
@@ -228,6 +250,12 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"sporfavn: {exc}", file=sys.stderr)
                 failed = True
         sys.exit(1 if failed else 0)
+    if args.versions is not None:
+        try:
+            versions(store, args.versions.strip().lower(), sys.stdout)
+        except ValueError as exc:
+            sys.exit(f"sporfavn: {exc}")
+        return
     if args.doctor:
         sys.exit(1 if doctor(store, os.environ.get(ENV_WORKSPACE), sys.stdout) else 0)
     if args.git_init or args.sync:

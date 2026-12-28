@@ -9,6 +9,7 @@ new and deleted files are picked up without a separate reindex.
 rename, a fork, or when a local repository gets a remote. When the file changes,
 the index is rebuilt.
 
+Before a note is updated, the old file is copied to `<home>/versions/`.
 Deleted notes are moved to `<home>/trash/`. When Copilot may save on its own
 (`<home>/ignore`) is decided by the save policy in `policy.py`, not here.
 """
@@ -19,6 +20,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -189,6 +191,7 @@ class Store:
         self.db_path = self.home / "index.sqlite"
         self.repos = RepoIds(self.home)
         self.trash_dir = self.home / "trash"
+        self.versions_dir = self.home / "versions"
         self.ranker = HybridRanker.from_env()
         # New folders and files are readable only by the user. Existing folders
         # (e.g. a SPORFAVN_HOME the user created) are left alone.
@@ -440,6 +443,7 @@ class Store:
             with self._lock():
                 if existing:
                     self._require_unchanged(existing)
+                    self._keep_version(existing.id)
                 self._write(note)
             self.sync()
             history.commit(self.home, f"{'Update' if existing else 'Save'} {note.id}: {note.title}")
@@ -477,6 +481,23 @@ class Store:
         self.sync()
         history.commit(self.home, f"Confirm {note.id}: {note.title}")
         return note
+
+    def _keep_version(self, note_id: str) -> None:
+        """Copy the note as it is now, so an update never loses anything. Call with the lock held."""
+        self.versions_dir.mkdir(mode=0o700, exist_ok=True)
+        # Git history would otherwise store everything twice, and sync it. Checked every time, since the
+        # file can be missing or empty after an interrupted update.
+        ignore = self.versions_dir / ".gitignore"
+        if not ignore.exists() or not ignore.stat().st_size:
+            ignore.write_text("*\n", encoding="utf-8")
+        stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
+        shutil.copy2(self.path_for(note_id), self.versions_dir / f"{note_id}-{stamp}.md")
+
+    def versions(self, note_id: str) -> list[Path]:
+        """Earlier versions of a note, newest first."""
+        found = self.versions_dir.glob(f"{validate_id(note_id)}-*.md")
+        # IDs can contain hyphens, so `my-note-*` also finds versions of `my-note-2`.
+        return sorted((p for p in found if p.stem.rpartition("-")[0] == validate_id(note_id)), reverse=True)
 
     def _write(self, note: Note) -> None:
         path = self.path_for(note.id)

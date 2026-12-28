@@ -26,7 +26,7 @@ flowchart TD
 
 | Module | Owns | Interface |
 |---|---|---|
-| `cli.py` | Argument parsing, `--doctor`, `--review`, `--stale`, `--confirm`, `--reindex`, `--git-init`, `--sync`. Help in a terminal, MCP server otherwise. | `main(argv)` |
+| `cli.py` | Argument parsing, `--doctor`, `--review`, `--stale`, `--confirm`, `--versions`, `--reindex`, `--git-init`, `--sync`. Help in a terminal, MCP server otherwise. | `main(argv)` |
 | `server.py` | MCP tools (`save_note`, `search_notes`, `get_note`, `list_notes`, `delete_note`), prompts, elicitation for cross-repo saves and deletions, the workspace repo from `SPORFAVN_WORKSPACE` or client roots. | `build_server(store, workspace_repo, policy) -> MCPServer`, `WorkspaceRepo` |
 | `hooks.py` | Session context (titles only), a model-only reminder and an optional Copilot stop hook. Never imports `mcp`; returns `{}` on error. | `run(name, stdin, stdout, store)` |
 | `policy.py` | When Copilot may save on its own (`<home>/ignore`), which scopes need confirmation, and the rule text given to agents. | `SavePolicy(store, confirm_shared)` |
@@ -48,6 +48,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 | `aliases.json` | Old repo ID → new repo ID. A change rebuilds the index. | Yes |
 | `ignore` | Repo patterns where Copilot may not save on its own. | Yes |
 | `trash/` | Deleted notes. | Yes |
+| `versions/` | The file as it was before each update, `<id>-<time>.md`. Kept out of git history, to avoid storing everything twice. | Yes |
 | `.git/` | Optional history (`--git-init`). | Yes |
 
 ## Flows
@@ -63,7 +64,7 @@ Everything lives in the data folder (`SPORFAVN_HOME`, default `~/.sporfavn`, mod
 2. `SavePolicy.skips` drops automatic saves in ignored repos (reply `status: ignored`).
 3. `Store.save(dry_run=True)` validates everything, including secrets, *before* the user is asked. On update it also fills in an omitted `scope`, `source` and `tags` from the existing note, so step 4 sees the real scope.
 4. `SavePolicy.needs_confirmation`: shared and owner saves are confirmed with elicitation. So is an update that limits a shared or owner note to one repo. Without elicitation support they are refused, unless `SPORFAVN_CONFIRM_SHARED=off`. `delete_note` follows the same rule.
-5. `Store.save` gets the settled scope and the version of the note that was checked. Under a lock shared by all server processes, it refuses to write if the note has changed. It writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes, to avoid duplicates.
+5. `Store.save` gets the settled scope and the version of the note that was checked. Under a lock shared by all server processes, it refuses to write if the note has changed, and copies the old file to `versions/`. It writes the file atomically, indexes it and commits to history if enabled. The reply lists similar notes. For a new note it adds `RESOLVE_SIMILAR` from `policy.py`, which tells the agent how to settle duplicates and contradictions.
 
 **Hooks**: `_claude_event` matches the expected `hook_event_name` without a `timestamp`. Copilot's PascalCase events also send `hook_event_name`, but include a timestamp. Claude Code receives context inside `hookSpecificOutput` with `hookEventName` and `additionalContext`.
 

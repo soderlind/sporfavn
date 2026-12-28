@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- When a new memory resembles existing ones, `save_note` tells the agent how to resolve them: combine, replace, drop or keep both. Memories the user asked for are only overruled by the user, and owner and shared memories are left alone ([#5]).
+- Every update keeps the old version in `~/.sporfavn/versions/`, also without git history. `sporfavn --versions ID` lists them ([#5]).
+- The secret check also catches bearer tokens, passwords in URLs, and random-looking values after words like `password=` or `api_key:` ([#5]).
+- MIT license ([#5]).
+
 ## [0.2.0] - 2026-12-26
 
 **Upgrading:** to get the quiet reminders in Copilot, replace the `agentStop` entry in `~/.copilot/hooks/sporfavn.json` with `userPromptTransformed` and change `--hook stop` to `--hook prompt` (see the [README](README.md#automatic-saving-and-recall)). Restart MCP servers that are already running. The search index is rebuilt automatically the first time.
@@ -69,3 +76,4 @@ First version. Not tagged or published as a release.
 [#1]: https://github.com/soderlind/sporfavn/pull/1
 [#2]: https://github.com/soderlind/sporfavn/pull/2
 [#3]: https://github.com/soderlind/sporfavn/pull/3
+[#5]: https://github.com/soderlind/sporfavn/pull/5

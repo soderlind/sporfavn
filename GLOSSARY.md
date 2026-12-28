@@ -31,4 +31,6 @@ Domain terms used in the code, docs and reviews. One term, one meaning.
 
 **Ranker**: what orders search hits beyond full-text matching. Today only hybrid ranking with embeddings from a local Ollama.
 
+**Version**: a copy of a note as it was before an update, in `<home>/versions/`.
+
 **Trash**: `<home>/trash/`, where deleted notes are moved. Nothing is deleted for good.

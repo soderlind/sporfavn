@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-GITIGNORE = "# Derived and local; rebuilt from notes/.\nindex.sqlite*\n*.tmp\ntrash/\n"
+GITIGNORE = "# Derived and local; rebuilt from notes/.\nindex.sqlite*\n*.tmp\ntrash/\nversions/\n"
 TIMEOUT = 30
 # The user's own identity and signing setup must not decide whether a memory is recorded:
 # signing would fail or wait for a passphrase in the background.
