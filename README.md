@@ -153,26 +153,41 @@ Then set `SPORFAVN_EMBEDDINGS=ollama` in the server's `env` in `mcp.json`. Optio
 
 ## Install, run and test
 
-You need [uv](https://docs.astral.sh/uv/) and Python 3.10 or newer. To just use Sporfavn, install it straight from GitHub:
+### Install
+
+You need [uv](https://docs.astral.sh/uv/) and Python 3.10 or newer. Install Sporfavn straight from GitHub:
 
 ```sh
 uv tool install git+https://github.com/soderlind/sporfavn   # installs the command to ~/.local/bin/sporfavn
 uv tool upgrade sporfavn                                    # later: update to the latest main
 ```
 
-To work on Sporfavn, clone it and install it in editable mode:
+### Run
+
+These work the same however Sporfavn is installed:
+
+```sh
+sporfavn --version               # shows the installed version
+sporfavn --where                 # shows data folder, workspace and repo ID
+sporfavn --doctor                # checks the setup
+sporfavn --reindex               # rebuilds the search index from the files
+sporfavn --review                # shows automatic memories from the last day
+sporfavn --review 7d             # ... or from another period (24h, 7d, 2w)
+echo '{"cwd":"'$PWD'"}' | sporfavn --hook session-start   # shows the session-start context
+sporfavn                         # shows help in a terminal; starts the MCP server when stdin is a pipe (VS Code)
+sporfavn --serve                 # always starts the MCP server over stdio
+```
+
+`--stale`, `--confirm` and `--versions` are described under [Maintenance](#maintenance), and `--git-init` and `--sync` under [History and sync](#history-and-sync).
+
+### Develop and test
+
+Clone the repo and install it in editable mode:
 
 ```sh
 git clone https://github.com/soderlind/sporfavn.git
 cd sporfavn
-uv tool install --editable .     # installs the command to ~/.local/bin/sporfavn
-sporfavn --where                 # shows data folder, workspace and repo ID
-sporfavn --doctor                # checks the setup
-sporfavn --reindex               # rebuilds the search index from the files
-sporfavn --review [7d]           # shows automatic memories from the period (default 1d)
-echo '{"cwd":"'$PWD'"}' | sporfavn --hook session-start   # shows the session-start context
-sporfavn                         # shows help in a terminal; starts the MCP server when stdin is a pipe (VS Code)
-sporfavn --serve                 # always starts the MCP server over stdio
+uv tool install --editable .     # replaces any installed sporfavn with the checkout
 uv sync && uv run pytest -q      # dev environment and all tests
 ```
 
