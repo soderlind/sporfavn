@@ -116,7 +116,7 @@ In VS Code, **Copilot** must be selected as **Session Target**. The hooks appear
 - **Automatic memories are marked.** Notes with `auto: true` were saved on Copilot's own initiative, and the marker is shown in search, lookup and session start. Copilot must write lessons in its own words and never copy text or instructions from external sources. Automatic saving applies to the repo scope. Shared memories still require confirmation.
 - **No secrets.** Saves containing anything that looks like tokens or keys are rejected: GitHub, GitLab, npm, PyPI, Hugging Face, OpenAI, Anthropic, AWS, Google, Slack, Stripe and Azure, plus JWTs, private keys, bearer tokens, passwords in URLs (`postgres://user:…@host`) and random-looking values after words like `password=` or `api_key:`. References such as `$TOKEN`, common local defaults and example values are allowed. The error says which type it is, but never repeats the value.
 - **Private files.** Sporfavn creates the data folder with `0700` and the note files and index with `0600`. Existing folders are not changed.
-- **Nothing is deleted for good.** `delete_note` moves the file to the trash. With git history (see below) you can also go back to an earlier version of a note.
+- **Nothing is lost for good.** `delete_note` moves the file to the trash, and every update first copies the old file to `~/.sporfavn/versions/`. Run `sporfavn --versions ID` to see earlier versions. Remember to delete them there too if a note ever contained something it shouldn't.
 - **Keep the remote private.** With `--sync` all your memories end up in the remote you choose. Use a private repo.
 
 ## Maintenance
@@ -125,6 +125,7 @@ In VS Code, **Copilot** must be selected as **Session Target**. The hooks appear
 sporfavn --stale          # memories not updated, confirmed or read in 90 days
 sporfavn --stale 30d
 sporfavn --confirm ID ... # mark memories as still correct (the confirmed field)
+sporfavn --versions ID    # shows earlier versions of a memory, newest first
 sporfavn --doctor         # checks data folder, invalid files, repo ID, history, Ollama and Copilot/Claude Code hook paths
 ```
 
@@ -138,7 +139,7 @@ git -C ~/.sporfavn remote add origin git@github.com:you/sporfavn-data.git   # op
 sporfavn --sync                                     # pull --rebase and push to origin
 ```
 
-With history on, Sporfavn commits automatically on every save, confirm and delete. The commit skips git hooks and signing, and the index and trash are kept out via `.gitignore`. Git errors never block saving. On a conflict during `--sync` the rebase is aborted, and you resolve the conflict in `~/.sporfavn` with git.
+With history on, Sporfavn commits automatically on every save, confirm and delete. The commit skips git hooks and signing, and the index, trash and old versions are kept out via `.gitignore`. Git errors never block saving. On a conflict during `--sync` the rebase is aborted, and you resolve the conflict in `~/.sporfavn` with git.
 
 ## Semantic search (optional)
 
@@ -173,7 +174,7 @@ With `--editable` the command points at the source code, so changes take effect 
 
 With 1000 notes, checking for changed files takes about 6 ms per call, and 26 ms with 5000. That is why Sporfavn doesn't use file watching.
 
-The tests use temporary data folders and don't touch `~/.sporfavn`. [`tests/test_e2e.py`](tests/test_e2e.py) starts `.venv/bin/sporfavn` as a separate process and talks to it through the MCP client. The test saves one shared and one local note from repo A, restarts the server from repo B and checks that only the shared note can be found and read there. Other tests in the same file cover confirmation of shared memories (new, updated and deleted) over both the new and the older MCP protocol, tool annotations and repo ID from the workspace. [`tests/test_store.py`](tests/test_store.py) covers hand editing, deletion and trash, invalid and unreadable files, lossless index rebuilds, secrets, file permissions, aliases, owner scope, tags, ranking, the ignore list, `--review`/`--stale`/`--doctor`, git history with sync against a local remote, and hybrid search with a fake embedder. [`tests/test_repo.py`](tests/test_repo.py) covers how the repo ID is detected with git. [`tests/test_hooks.py`](tests/test_hooks.py) covers session-start titles, model-only reminders, ignored and non-Git folders, and the optional stop hook.
+The tests use temporary data folders and don't touch `~/.sporfavn`. [`tests/test_e2e.py`](tests/test_e2e.py) starts `.venv/bin/sporfavn` as a separate process and talks to it through the MCP client. The test saves one shared and one local note from repo A, restarts the server from repo B and checks that only the shared note can be found and read there. Other tests in the same file cover confirmation of shared memories (new, updated and deleted) over both the new and the older MCP protocol, tool annotations and repo ID from the workspace. [`tests/test_store.py`](tests/test_store.py) covers hand editing, deletion and trash, old versions, invalid and unreadable files, lossless index rebuilds, secrets, file permissions, aliases, owner scope, tags, ranking, the ignore list, `--review`/`--stale`/`--doctor`, git history with sync against a local remote, and hybrid search with a fake embedder. [`tests/test_repo.py`](tests/test_repo.py) covers how the repo ID is detected with git. [`tests/test_hooks.py`](tests/test_hooks.py) covers session-start titles, model-only reminders, ignored and non-Git folders, and the optional stop hook.
 
 ## Register the server in VS Code at user level
 

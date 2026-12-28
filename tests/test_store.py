@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from sporfavn import history
-from sporfavn.cli import doctor, main, parse_period, review
+from sporfavn.cli import doctor, main, parse_period, review, versions
 from sporfavn.policy import SavePolicy
 from sporfavn.ranking import HybridRanker
 from sporfavn.repo import normalize_repo
@@ -162,6 +162,30 @@ def test_only_one_of_several_concurrent_updates_wins(store: Store) -> None:
     with ThreadPoolExecutor(8) as pool:
         saved = [content for content in pool.map(update, range(8)) if content]
     assert [store.get(note.id, repo=REPO).content] == saved
+
+
+def test_update_keeps_the_old_version(store: Store) -> None:
+    history.init(store.home)
+    note = store.save(title="Rule", content="v1", repo=REPO)
+    path = store.path_for(note.id)
+    path.write_text(path.read_text().replace("v1", "edited by hand"), encoding="utf-8")
+    edited = path.read_bytes()
+    store.save(note_id=note.id, title="Rule", content="v2", repo=REPO)
+    store.save(note_id=note.id, title="Rule", content="v3", repo=REPO)
+    longer = store.notes_dir / f"{note.id}-2.md"  # an ID that starts with the other one
+    longer.write_bytes(edited)
+    store.save(note_id=longer.stem, title="Other", content="x", repo=REPO)
+
+    old = store.versions(note.id)
+    assert ["v2" in p.read_text() for p in old] == [True, False] and old[1].read_bytes() == edited
+    assert hit_ids(store, "edited") == set()  # old versions are not searched
+    tracked = subprocess.run(["git", "-C", str(store.home), "ls-files"], capture_output=True, text=True, check=True)
+    assert "versions" not in tracked.stdout
+
+    out = io.StringIO()
+    assert versions(store, note.id, out) == 2 and str(old[0]) in out.getvalue()
+    path.write_bytes(old[1].read_bytes())  # going back is a plain copy
+    assert store.get(note.id, repo=REPO).content == "edited by hand"
 
 
 def test_line_break_in_repo_cannot_inject_front_matter(store: Store) -> None:
