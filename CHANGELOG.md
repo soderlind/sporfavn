@@ -8,7 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.3.0] - 2026-12-28
 
-**Upgrading:** restart MCP servers that are already running. Saves can now be rejected for password-like values that were accepted before, also when updating an old memory that contains one.
+**Upgrading:**
+
+1. Update the checkout. If you installed without `--editable`, also run `uv tool install --force .` in it.
+2. Restart MCP servers that are already running.
+
+Saves can now be rejected for password-like values that were accepted before, also when updating an old memory that contains one. Removing the value from the memory is not enough: the update keeps the old version, with the secret in it. Find the copies with `sporfavn --versions ID` and delete them. If git history is on (`--git-init`), the value is in the commits too, so replace the secret itself.
 
 ### Added
 
