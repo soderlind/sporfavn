@@ -252,6 +252,12 @@ def test_path_traversal_is_rejected(store: Store) -> None:
         "npm_" + "a1B2" * 9,
         "pypi-" + "a1B2" * 13,
         "hf_" + "a1" * 17,
+        "postgres://app:s3cr3tpw" + "@db.internal/prod",
+        "redis://:kj3hfs8" + "@cache:6379",
+        "Authorization: Bearer " + "a1B2c3D4" * 4,
+        "DB_PASSWORD=" + "Xk29fjkd",
+        "password: '" + "winter7!sun'",
+        '{"api_key": "' + 'q8w7e6r5t4y3"}',
     ],
 )
 def test_secrets_are_rejected_and_not_written(store: Store, secret: str) -> None:
@@ -261,12 +267,23 @@ def test_secrets_are_rejected_and_not_written(store: Store, secret: str) -> None
     assert list(store.notes_dir.iterdir()) == []
 
 
-def test_ordinary_text_is_not_mistaken_for_secret(store: Store) -> None:
-    store.save(
-        title="Secrets",
-        content="The token is in 1Password under \"GitHub CI\". Use task-list and sk-learn, never password=hunter2 in code.",
-        repo=REPO,
-    )
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The token is in 1Password under \"GitHub CI\". Use task-list and sk-learn, never password=hunter2 in code.",
+        "password: 1Password, vault Team2",
+        "Set `API_KEY=$OPENAI_KEY_2` or `token=os.environ['GH_TOKEN_2']` in CI.",
+        "token = process.env.TOKEN_V2, secret: ${{ secrets.DEPLOY_KEY_01 }}",
+        "ACCESS_TOKEN=GITHUB_TOKEN_2025 and secret_key=./secrets/prod-2025/key1.pem",
+        "api_key=your-api-key-123 and password=<at-least-12-chars>",
+        "max_tokens=4096 and token_budget: 100000",
+        "Local database: postgres://postgres:postgres@localhost:5432/app or mysql://root:root@db/app",
+        "Clone with https://user:$TOKEN@github.com/o/r or https://USER:PASSWORD@example.com",
+        "Send `Authorization: Bearer <token>`; bearer token-authentication-is-required here.",
+    ],
+)
+def test_ordinary_text_is_not_mistaken_for_secret(store: Store, text: str) -> None:
+    store.save(title="Secrets", content=text, repo=REPO)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")

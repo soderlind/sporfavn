@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import re
 
-# Only patterns with a low risk of false positives. Generic "password=..." rules
-# are left out on purpose, since memories often describe how passwords are handled.
+# Formats that are secrets wherever they appear.
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private key", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")),
     ("GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})\b")),
@@ -23,6 +22,36 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
 )
 
+# Places where a secret is usually written. The value decides, since memories often
+# describe how passwords are handled without containing one.
+_URL_PASSWORD = re.compile(r"\b[a-z][a-z0-9+.-]*://([^\s:/@]*):([^\s/@]+)@", re.IGNORECASE)
+_BEARER = re.compile(r"\bbearer\s+([\w.~+/=-]{16,})", re.IGNORECASE)
+_ASSIGNED = re.compile(
+    r"(?:password|passwd|passphrase|pwd|secret|token|(?:api|access|secret|private)[_-]?key)"
+    r"[\"']?\s*[:=]\s*[\"'`]?([^\s\"'`,;]{8,})",
+    re.IGNORECASE,
+)
+# Variables, calls, paths, templates and example values point to a secret without being one.
+_REFERENCE = re.compile(
+    r"^[$%]|[()\[\]{}<>]|://|\*\*|\.\.\.|…"
+    r"|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$"
+    r"|^[A-Z_]+$|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"
+    r"|^[~.]{0,2}[\w.-]*(?:/[\w.-]+)+$"
+)
+_EXAMPLE = re.compile(r"your|example|changeme|change-me|placeholder|redacted|dummy|xxx", re.IGNORECASE)
+_DEFAULT_PASSWORDS = {"password", "passwd", "pass", "pwd", "secret", "token", "postgres", "root", "admin", "test"}
+
+
+def _is_stand_in(value: str) -> bool:
+    return bool(_REFERENCE.search(value) or _EXAMPLE.search(value))
+
+
+def _looks_random(value: str) -> bool:
+    """Letters with at least two digits, or a digit and a symbol. Not `1Password`, `hunter2` or plain words."""
+    digits = len(re.findall(r"\d", value))
+    symbol = re.search(r"[!@#$%^&*+=~]", value)
+    return bool(re.search(r"[A-Za-z]", value)) and (digits >= 2 or (digits == 1 and symbol is not None))
+
 
 def find_secret(*texts: str | None) -> str | None:
     """Return the kind of secret found, or None. The value itself is never returned."""
@@ -31,5 +60,11 @@ def find_secret(*texts: str | None) -> str | None:
             continue
         for kind, pattern in _PATTERNS:
             if pattern.search(text):
+                return kind
+        for user, password in _URL_PASSWORD.findall(text):
+            if password != user and password.lower() not in _DEFAULT_PASSWORDS and not _is_stand_in(password):
+                return "password in a URL"
+        for kind, pattern in (("bearer token", _BEARER), ("password or key", _ASSIGNED)):
+            if any(_looks_random(value) and not _is_stand_in(value) for value in pattern.findall(text)):
                 return kind
     return None

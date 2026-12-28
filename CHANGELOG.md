@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The secret check also catches bearer tokens, passwords in URLs, and random-looking values after words like `password=` or `api_key:`.
 - MIT license.
 
 ## [0.2.0] - 2026-12-26
