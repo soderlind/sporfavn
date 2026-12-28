@@ -1,6 +1,6 @@
 [project]
 name = "sporfavn"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local memory for GitHub Copilot across repositories, as an MCP server over stdio."
 readme = "README.md"
 license = "MIT"

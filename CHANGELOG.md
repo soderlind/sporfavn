@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+**Upgrading:**
+
+1. Update the checkout. If you installed without `--editable`, also run `uv tool install --force .` in it.
+2. Restart MCP servers that are already running.
+
+Saves can now be rejected for password-like values that were accepted before, also when updating an old memory that contains one. Removing the value from the memory is not enough: the update keeps the old version, with the secret in it. Find the copies with `sporfavn --versions ID` and delete them. If git history is on (`--git-init`), the value is in the commits too, so replace the secret itself.
+
 ### Added
 
 - When a new memory resembles existing ones, `save_note` tells the agent how to resolve them: combine, replace, drop or keep both. Memories the user asked for are only overruled by the user, and owner and shared memories are left alone ([#5]).
@@ -70,7 +79,8 @@ First version. Not tagged or published as a release.
 - Optional git history and sync of the data folder with `--git-init` and `--sync`.
 - Optional semantic search with Ollama.
 
-[Unreleased]: https://github.com/soderlind/sporfavn/compare/0.2.0...main
+[Unreleased]: https://github.com/soderlind/sporfavn/compare/0.3.0...main
+[0.3.0]: https://github.com/soderlind/sporfavn/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/soderlind/sporfavn/compare/a22ec1a...0.2.0
 [0.1.0]: https://github.com/soderlind/sporfavn/tree/a22ec1a
 [#1]: https://github.com/soderlind/sporfavn/pull/1
